@@ -84,14 +84,7 @@ type Profile = {
   createdAt: unknown;
 };
 
-async function getProfile(userId: string): Promise<Profile | null> {
-  const { rows } = await pool.query(
-    "select user_id, email, display_name, role, shop_id, created_by, created_at " +
-      "from public.app_users where user_id = $1",
-    [userId],
-  );
-  if (rows.length === 0) return null;
-  const r = rows[0] as Record<string, unknown>;
+function profileRow(r: Record<string, unknown>): Profile {
   return {
     userId: r.user_id as string,
     email: r.email as string,
@@ -103,6 +96,16 @@ async function getProfile(userId: string): Promise<Profile | null> {
   };
 }
 
+async function getProfile(userId: string): Promise<Profile | null> {
+  const { rows } = await pool.query(
+    "select user_id, email, display_name, role, shop_id, created_by, created_at " +
+      "from public.app_users where user_id = $1",
+    [userId],
+  );
+  if (rows.length === 0) return null;
+  return profileRow(rows[0] as Record<string, unknown>);
+}
+
 // Authenticated caller plus their app profile. A Neon Auth user without an
 // app_users row has no shop access (403 no_profile).
 async function requireProfile(
@@ -111,6 +114,16 @@ async function requireProfile(
   const userId = await requireUserId(request);
   const profile = await getProfile(userId);
   if (!profile) throw new HttpError(403, "no_profile");
+  return { userId, profile };
+}
+
+// Platform admin caller (single ADMIN_EMAIL account). Admins manage
+// owners/attendants across all shops and see platform-wide overview.
+async function requireAdmin(
+  request: Request,
+): Promise<{ userId: string; profile: Profile }> {
+  const { userId, profile } = await requireProfile(request);
+  if (profile.role !== "admin") throw new HttpError(403, "admin_only");
   return { userId, profile };
 }
 
@@ -177,9 +190,15 @@ export default async function handler(request: Request): Promise<Response> {
         routes: [
           "GET /health",
           "POST /auth/register-owner",
+          "POST /auth/register-admin",
           "GET /profile",
           "POST /attendants",
           "GET /attendants",
+          "GET /admin/overview",
+          "GET /admin/users",
+          "POST /admin/users",
+          "PATCH /admin/users/:id",
+          "DELETE /admin/users/:id",
           "POST /snapshot",
           "GET /snapshot",
         ],
@@ -224,6 +243,170 @@ export default async function handler(request: Request): Promise<Response> {
     if (url.pathname === "/profile" && request.method === "GET") {
       const { profile } = await requireProfile(request);
       return jsonResponse(request, profile);
+    }
+
+    if (url.pathname === "/auth/register-admin" && request.method === "POST") {
+      // Single platform admin, locked to the ADMIN_EMAIL env value.
+      const { name, email, password } = validateCredentials(await parseJson(request));
+      const adminEmail = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
+      if (!adminEmail || email !== adminEmail) {
+        throw new HttpError(403, "admin_not_permitted");
+      }
+      const user = await authSignUp(name, email, password);
+      await pool.query(
+        "insert into public.app_users (user_id, email, display_name, role, shop_id, created_by) " +
+          "values ($1, $2, $3, 'admin', 'platform-admin', null)",
+        [user.id, email, name],
+      );
+      return jsonResponse(
+        request,
+        { userId: user.id, email, role: "admin", shopId: "platform-admin" },
+        201,
+      );
+    }
+
+    if (url.pathname === "/admin/overview" && request.method === "GET") {
+      await requireAdmin(request);
+      const countsRes = await pool.query(
+        "select role, count(*)::int as n from public.app_users group by role");
+      const roleCounts: Record<string, number> = { owner: 0, attendant: 0, admin: 0 };
+      for (const row of countsRes.rows as { role: string; n: number }[]) {
+        roleCounts[row.role] = row.n;
+      }
+      const shopsRes = await pool.query(
+        "select count(distinct shop_id)::int as n from public.app_users where role = 'owner'");
+      const salesRes = await pool.query(
+        "select count(*)::int as total, " +
+        "coalesce(sum(total), 0)::bigint as revenue, " +
+        "coalesce(sum(total) filter (where created_at >= now() - interval '30 days'), 0)::bigint as revenue30 " +
+        "from public.sales where not voided");
+      const recentUsersRes = await pool.query(
+        "select user_id, email, display_name, role, shop_id, created_by, created_at " +
+        "from public.app_users order by created_at desc limit 10");
+      const recentSalesRes = await pool.query(
+        "select id, shop_id, created_at, payment_method, total from public.sales " +
+        "order by created_at desc limit 10");
+      const salesRow = salesRes.rows[0] as { total: number; revenue: string; revenue30: string };
+      return jsonResponse(request, {
+        users: {
+          total: roleCounts.owner + roleCounts.attendant + roleCounts.admin,
+          ...roleCounts,
+        },
+        shops: (shopsRes.rows[0] as { n: number }).n,
+        sales: {
+          totalTransactions: salesRow.total,
+          revenueAllTime: Number(salesRow.revenue),
+          revenueLast30Days: Number(salesRow.revenue30),
+        },
+        recentUsers: (recentUsersRes.rows as Record<string, unknown>[]).map(profileRow),
+        recentSales: (recentSalesRes.rows as Record<string, unknown>[]).map((r) => ({
+          id: r.id,
+          shopId: r.shop_id,
+          createdAt: r.created_at,
+          paymentMethod: r.payment_method,
+          total: r.total,
+        })),
+      });
+    }
+
+    if (url.pathname === "/admin/users" && request.method === "GET") {
+      await requireAdmin(request);
+      const roleFilter = url.searchParams.get("role");
+      if (roleFilter && !["owner", "attendant", "admin"].includes(roleFilter)) {
+        throw new HttpError(400, "invalid_role");
+      }
+      const { rows } = roleFilter
+        ? await pool.query(
+            "select user_id, email, display_name, role, shop_id, created_by, created_at " +
+            "from public.app_users where role = $1 order by created_at desc limit 500",
+            [roleFilter])
+        : await pool.query(
+            "select user_id, email, display_name, role, shop_id, created_by, created_at " +
+            "from public.app_users order by created_at desc limit 500");
+      return jsonResponse(request, {
+        users: (rows as Record<string, unknown>[]).map(profileRow),
+      });
+    }
+
+    if (url.pathname === "/admin/users" && request.method === "POST") {
+      const { userId: adminId } = await requireAdmin(request);
+      const body = await parseJson(request);
+      const role = body.role;
+      if (role !== "owner" && role !== "attendant") {
+        throw new HttpError(400, "invalid_role");
+      }
+      const { name, email, password } = validateCredentials(body);
+      let shopId: string;
+      if (role === "attendant") {
+        const targetShop = typeof body.shopId === "string" ? body.shopId : "";
+        if (!targetShop) throw new HttpError(400, "shop_required");
+        const ownerCheck = await pool.query(
+          "select user_id from public.app_users where shop_id = $1 and role = 'owner' limit 1",
+          [targetShop]);
+        if (ownerCheck.rows.length === 0) {
+          throw new HttpError(400, "shop_not_found");
+        }
+        shopId = targetShop;
+      } else {
+        shopId = "";
+      }
+      const user = await authSignUp(name, email, password);
+      if (role === "owner") shopId = `shop-${user.id}`;
+      await pool.query(
+        "insert into public.app_users (user_id, email, display_name, role, shop_id, created_by) " +
+          "values ($1, $2, $3, $4, $5, $6)",
+        [user.id, email, name, role, shopId, adminId],
+      );
+      return jsonResponse(
+        request,
+        { userId: user.id, email, role, shopId },
+        201,
+      );
+    }
+
+    if (url.pathname.startsWith("/admin/users/") && request.method === "PATCH") {
+      const { userId: callerId } = await requireAdmin(request);
+      const targetId = decodeURIComponent(url.pathname.slice("/admin/users/".length));
+      if (!targetId) throw new HttpError(400, "invalid_body");
+      if (targetId === callerId) throw new HttpError(400, "cannot_modify_self");
+      const target = await getProfile(targetId);
+      if (!target) throw new HttpError(404, "user_not_found");
+      if (target.role === "admin") throw new HttpError(403, "cannot_modify_admin");
+      const body = await parseJson(request);
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      if (body.displayName !== undefined) {
+        if (typeof body.displayName !== "string" || !body.displayName.trim() || body.displayName.length > 100) {
+          throw new HttpError(400, "invalid_body");
+        }
+        params.push(body.displayName.trim());
+        sets.push(`display_name = $${params.length}`);
+      }
+      if (body.role !== undefined) {
+        if (body.role !== "owner" && body.role !== "attendant") {
+          throw new HttpError(400, "invalid_role");
+        }
+        params.push(body.role);
+        sets.push(`role = $${params.length}`);
+      }
+      if (sets.length === 0) throw new HttpError(400, "invalid_body");
+      params.push(targetId);
+      await pool.query(
+        `update public.app_users set ${sets.join(", ")} where user_id = $${params.length}`,
+        params);
+      return jsonResponse(request, await getProfile(targetId));
+    }
+
+    if (url.pathname.startsWith("/admin/users/") && request.method === "DELETE") {
+      const { userId: callerId } = await requireAdmin(request);
+      const targetId = decodeURIComponent(url.pathname.slice("/admin/users/".length));
+      if (!targetId) throw new HttpError(400, "invalid_body");
+      if (targetId === callerId) throw new HttpError(400, "cannot_delete_self");
+      const target = await getProfile(targetId);
+      if (!target) throw new HttpError(404, "user_not_found");
+      if (target.role === "admin") throw new HttpError(403, "cannot_modify_admin");
+      await pool.query("delete from public.app_users where user_id = $1", [targetId]);
+      return jsonResponse(request, { ok: true, deletedUserId: targetId });
     }
 
     if (url.pathname === "/attendants" && request.method === "POST") {

@@ -7,6 +7,7 @@ import 'models/userrole.dart';
 import 'neon/neon_api.dart';
 import 'neon/neon_config.dart';
 import 'neon/neon_session_store.dart';
+import 'screens/admin_dashboard_screen.dart';
 import 'screens/auth_screen.dart';
 import 'repositories/mock/mock_shop_store.dart';
 import 'repositories/persistent_shop_store.dart';
@@ -179,6 +180,16 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
                     ),
                   );
                 }
+                if (session.role == UserRole.admin) {
+                  return MaterialApp(
+                    theme: DukenyiTheme.light,
+                    home: AdminDashboardScreen(
+                      api: _neonApi,
+                      session: session,
+                      onSignOut: _signOut,
+                    ),
+                  );
+                }
                 return FutureBuilder<bool>(
                   future: _syncCloudSnapshot(store, session),
                   builder: (context, syncSnapshot) {
@@ -348,7 +359,8 @@ class _DukenyiAppState extends State<DukenyiApp> {
                       tab = 0;
                     }),
                     itemBuilder: (_) => [
-                      for (final r in UserRole.values)
+                      for (final r in UserRole.values
+                          .where((r) => r != UserRole.admin))
                         PopupMenuItem(
                           value: r,
                           child:

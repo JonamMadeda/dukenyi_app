@@ -34,9 +34,11 @@ class NeonSession {
         userId: profile['userId'] as String,
         email: profile['email'] as String,
         displayName: profile['displayName'] as String?,
-        role: profile['role'] == 'attendant'
-            ? UserRole.attendant
-            : UserRole.owner,
+        role: switch (profile['role']) {
+          'attendant' => UserRole.attendant,
+          'admin' => UserRole.admin,
+          _ => UserRole.owner,
+        },
         shopId: profile['shopId'] as String,
       );
 
@@ -44,7 +46,7 @@ class NeonSession {
         'userId': userId,
         'email': email,
         'displayName': displayName,
-        'role': role == UserRole.attendant ? 'attendant' : 'owner',
+        'role': role.name,
         'shopId': shopId,
       };
 
@@ -232,6 +234,83 @@ class NeonApi {
   Future<Map<String, dynamic>> getProfile(String token) async {
     final response = await _send((client) => client.get(
           _apiUri('/profile'),
+          headers: _headers(bearer: token),
+        ));
+    return _ok(response);
+  }
+
+  // --- Platform admin (role 'admin' only; enforced server-side) ---
+
+  /// Platform-wide overview: user counts, shops, sales totals, recents.
+  Future<Map<String, dynamic>> adminOverview(String token) async {
+    final response = await _send((client) => client.get(
+          _apiUri('/admin/overview'),
+          headers: _headers(bearer: token),
+        ));
+    return _ok(response);
+  }
+
+  /// Lists every app user (optionally filtered by role name).
+  Future<List<Map<String, dynamic>>> adminListUsers(
+      String token, {String? role}) async {
+    final response = await _send((client) => client.get(
+          _apiUri('/admin/users')
+              .replace(queryParameters: role == null ? null : {'role': role}),
+          headers: _headers(bearer: token),
+        ));
+    final list = _ok(response)['users'];
+    if (list is List) return list.whereType<Map<String, dynamic>>().toList();
+    return const [];
+  }
+
+  /// Onboards a new user: an owner (gets a fresh shop) or an attendant
+  /// (requires [shopId] of an existing owner shop). Admin-only server-side.
+  Future<Map<String, dynamic>> adminCreateUser(
+    String token, {
+    required String name,
+    required String email,
+    required String password,
+    required String role,
+    String? shopId,
+  }) async {
+    final response = await _send((client) => client.post(
+          _apiUri('/admin/users'),
+          headers: _headers(json: true, bearer: token),
+          body: jsonEncode({
+            'name': name,
+            'email': email,
+            'password': password,
+            'role': role,
+            if (shopId != null) 'shopId': shopId,
+          }),
+        ));
+    return _ok(response);
+  }
+
+  /// Updates a user's display name and/or role (owner/attendant).
+  Future<Map<String, dynamic>> adminUpdateUser(
+    String token,
+    String userId, {
+    String? displayName,
+    String? role,
+  }) async {
+    final response = await _send((client) => client.patch(
+          _apiUri('/admin/users/$userId'),
+          headers: _headers(json: true, bearer: token),
+          body: jsonEncode({
+            if (displayName != null) 'displayName': displayName,
+            if (role != null) 'role': role,
+          }),
+        ));
+    return _ok(response);
+  }
+
+  /// Removes a user's app profile (revokes app access; the Neon Auth
+  /// login itself remains but is blocked with no_profile).
+  Future<Map<String, dynamic>> adminDeleteUser(
+      String token, String userId) async {
+    final response = await _send((client) => client.delete(
+          _apiUri('/admin/users/$userId'),
           headers: _headers(bearer: token),
         ));
     return _ok(response);

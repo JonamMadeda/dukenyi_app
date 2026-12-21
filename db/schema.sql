@@ -17,11 +17,16 @@ create table if not exists public.app_users (
   user_id text primary key,
   email text not null unique,
   display_name text,
-  role text not null check (role in ('owner', 'attendant')),
+  role text not null check (role in ('owner', 'attendant', 'admin')),
   shop_id text not null,
   created_by text,
   created_at timestamptz not null default now()
 );
+
+-- Keep the role check current on databases created before 'admin' existed.
+alter table public.app_users drop constraint if exists app_users_role_check;
+alter table public.app_users add constraint app_users_role_check
+  check (role in ('owner', 'attendant', 'admin'));
 
 -- Normalized shop records (populated by scripts/seed-year-data.mjs with a
 -- year of simulated trading; the Flutter app itself reads the snapshot

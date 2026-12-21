@@ -1,0 +1,580 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../models/userrole.dart';
+import '../neon/neon_api.dart';
+import '../theme/dukenyicolors.dart';
+import '../widgets/common.dart';
+
+/// Platform administrator dashboard. One admin account (the single
+/// ADMIN_EMAIL) sees every shop/user on Dukenyi, onboards new owners
+/// and attendants, and can edit roles or remove a user's app access.
+/// Admins have no shop POS access -- this is the top-level view only.
+class AdminDashboardScreen extends StatefulWidget {
+  final NeonApi api;
+  final NeonSession session;
+  final VoidCallback onSignOut;
+  const AdminDashboardScreen({
+    super.key,
+    required this.api,
+    required this.session,
+    required this.onSignOut,
+  });
+
+  @override
+  State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
+}
+
+class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
+  final _name = TextEditingController();
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+
+  Map<String, dynamic>? _overview;
+  List<Map<String, dynamic>> _users = const [];
+  bool _loading = true;
+  bool _busy = false;
+  bool _obscure = true;
+  String? _error;
+  String _roleFilter = 'all';
+  String _query = '';
+  UserRole _newRole = UserRole.owner;
+  String? _selectedShopId;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  String _message(Object error) {
+    if (error is NeonApiException) {
+      if (error.message.contains('admin_only')) {
+        return 'Only the platform admin can do that.';
+      }
+      if (error.message.contains('could_not_create_account')) {
+        return 'That email already has an account.';
+      }
+      if (error.message.contains('shop_not_found')) {
+        return 'Choose a valid owner shop for this attendant.';
+      }
+      if (error.message.contains('cannot_modify')) {
+        return 'Admin accounts cannot be changed or removed here.';
+      }
+      return 'Request failed (${error.statusCode}). Please try again.';
+    }
+    return 'Could not reach Neon. Check your connection.';
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final token = await widget.api.fetchToken();
+      final overview = await widget.api.adminOverview(token);
+      final users = await widget.api.adminListUsers(token);
+      if (!mounted) return;
+      setState(() {
+        _overview = overview;
+        _users = users;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = _message(e));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  List<Map<String, dynamic>> get _owners =>
+      _users.where((u) => u['role'] == 'owner').toList();
+
+  List<Map<String, dynamic>> get _filtered {
+    var list = _users;
+    if (_roleFilter != 'all') {
+      list = list.where((u) => u['role'] == _roleFilter).toList();
+    }
+    final q = _query.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      list = list.where((u) {
+        final name = ((u['displayName'] as String?) ?? '').toLowerCase();
+        final email = ((u['email'] as String?) ?? '').toLowerCase();
+        return name.contains(q) || email.contains(q);
+      }).toList();
+    }
+    return list;
+  }
+
+  Future<void> _createUser() async {
+    if (_busy) return;
+    final name = _name.text.trim();
+    final email = _email.text.trim();
+    final password = _password.text;
+    if (name.isEmpty || !email.contains('@')) {
+      setState(() => _error = 'Enter the user\'s name and a valid email.');
+      return;
+    }
+    if (password.length < 8) {
+      setState(() => _error = 'Password must be at least 8 characters.');
+      return;
+    }
+    if (_newRole == UserRole.attendant && _selectedShopId == null) {
+      setState(() => _error = 'Choose the owner shop for this attendant.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final token = await widget.api.fetchToken();
+      await widget.api.adminCreateUser(
+        token,
+        name: name,
+        email: email,
+        password: password,
+        role: _newRole.name,
+        shopId: _newRole == UserRole.attendant ? _selectedShopId : null,
+      );
+      _name.clear();
+      _email.clear();
+      _password.clear();
+      if (!mounted) return;
+      showMessage(context, 'User created: $email');
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = _message(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _editUser(Map<String, dynamic> user) async {
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (_) => _EditUserDialog(user: user),
+    );
+    if (result == null || !mounted) return;
+    try {
+      final token = await widget.api.fetchToken();
+      await widget.api.adminUpdateUser(
+        token,
+        user['userId'] as String,
+        displayName: result['displayName'],
+        role: result['role'],
+      );
+      if (!mounted) return;
+      showMessage(context, 'User updated.');
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      showMessage(context, _message(e));
+    }
+  }
+
+  Future<void> _confirmDelete(Map<String, dynamic> user) async {
+    final name = (user['displayName'] as String?)?.trim().isNotEmpty == true
+        ? user['displayName'] as String
+        : user['email'] as String;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Remove app access?'),
+        content: Text(
+            '$name (${user['email']}) will no longer be able to sign in to '
+            'Dukenyi. Their shop data stays in the database.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: DukenyiColors.error),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Remove access'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final token = await widget.api.fetchToken();
+      await widget.api.adminDeleteUser(token, user['userId'] as String);
+      if (!mounted) return;
+      showMessage(context, 'Access removed for ${user['email']}.');
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      showMessage(context, _message(e));
+    }
+  }
+
+  String _capitalized(String value) =>
+      value.isEmpty ? value : '${value[0].toUpperCase()}${value.substring(1)}';
+
+  String _shopShort(String shopId) =>
+      shopId.length > 18 ? '${shopId.substring(0, 15)}…' : shopId;
+
+  Widget _statCard(String label, String value) => ShopCard(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label.toUpperCase(),
+              style: const TextStyle(
+                  color: DukenyiColors.textSecondary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.8)),
+          const SizedBox(height: 4),
+          Text(value,
+              style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
+                  fontFeatures: [FontFeature.tabularFigures()])),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final users = (_overview?['users'] as Map<String, dynamic>?) ?? const {};
+    final sales = (_overview?['sales'] as Map<String, dynamic>?) ?? const {};
+    final recentSales =
+        (_overview?['recentSales'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ??
+            const <Map<String, dynamic>>[];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Dukenyi Admin',
+                style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+            Text(widget.session.email,
+                style: const TextStyle(fontSize: 12)),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh),
+            onPressed: _loading ? null : _load,
+          ),
+          IconButton(
+            tooltip: 'Sign out',
+            icon: const Icon(Icons.logout),
+            onPressed: widget.onSignOut,
+          ),
+        ],
+      ),
+      body: _loading && _overview == null
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(padding: const EdgeInsets.fromLTRB(16, 20, 16, 24), children: [
+              Text('Platform overview', style: textTheme.headlineSmall),
+              const SizedBox(height: 4),
+              Text('Top-level view across all shops on Dukenyi.',
+                  style: textTheme.bodySmall),
+              if (_error != null) ...[
+                const SizedBox(height: 16),
+                Text(_error!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: DukenyiColors.error)),
+                Center(
+                    child: TextButton(
+                        onPressed: _loading ? null : _load,
+                        child: const Text('Retry'))),
+              ],
+              if (_overview != null) ...[
+                const SizedBox(height: 16),
+                Row(children: [
+                  Expanded(child: _statCard('Users', '${users['total'] ?? 0}')),
+                  const SizedBox(width: 12),
+                  Expanded(
+                      child: _statCard('Shops', '${_overview!['shops'] ?? 0}')),
+                ]),
+                const SizedBox(height: 10),
+                Row(children: [
+                  Expanded(
+                      child: _statCard('Owners', '${users['owner'] ?? 0}')),
+                  const SizedBox(width: 12),
+                  Expanded(
+                      child: _statCard(
+                          'Attendants', '${users['attendant'] ?? 0}')),
+                ]),
+                const SizedBox(height: 10),
+                Row(children: [
+                  Expanded(
+                      child: _statCard('Sales (all time)',
+                          '${sales['totalTransactions'] ?? 0}')),
+                  const SizedBox(width: 12),
+                  Expanded(
+                      child: _statCard('Revenue (30 days)',
+                          money((sales['revenueLast30Days'] as num?)?.toInt() ?? 0))),
+                ]),
+                const SizedBox(height: 10),
+                _statCard('Revenue (all time)',
+                    money((sales['revenueAllTime'] as num?)?.toInt() ?? 0)),
+              ],
+              const SizedBox(height: 20),
+              Text('Onboard a new user', style: textTheme.titleMedium),
+              const SizedBox(height: 8),
+              ShopCard(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SegmentedButton<UserRole>(
+                        segments: const [
+                          ButtonSegment(
+                              value: UserRole.owner, label: Text('Owner')),
+                          ButtonSegment(
+                              value: UserRole.attendant,
+                              label: Text('Attendant')),
+                        ],
+                        selected: {_newRole},
+                        onSelectionChanged: (selection) =>
+                            setState(() => _newRole = selection.first),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _name,
+                        enabled: !_busy,
+                        keyboardType: TextInputType.name,
+                        decoration: const InputDecoration(
+                          labelText: 'Full name',
+                          prefixIcon: Icon(Icons.person_outline),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _email,
+                        enabled: !_busy,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                          labelText: 'Email',
+                          prefixIcon: Icon(Icons.email_outlined),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _password,
+                        enabled: !_busy,
+                        obscureText: _obscure,
+                        decoration: InputDecoration(
+                          labelText: 'Temporary password',
+                          helperText: 'At least 8 characters',
+                          prefixIcon: const Icon(Icons.lock_outline),
+                          suffixIcon: IconButton(
+                            tooltip:
+                                _obscure ? 'Show password' : 'Hide password',
+                            icon: Icon(_obscure
+                                ? Icons.visibility
+                                : Icons.visibility_off),
+                            onPressed: () =>
+                                setState(() => _obscure = !_obscure),
+                          ),
+                        ),
+                      ),
+                      if (_newRole == UserRole.attendant) ...[
+                        const SizedBox(height: 12),
+                        DropdownButtonFormField<String>(
+                          initialValue: _selectedShopId,
+                          decoration: const InputDecoration(
+                            labelText: 'Owner shop',
+                            prefixIcon: Icon(Icons.storefront_outlined),
+                          ),
+                          items: [
+                            for (final o in _owners)
+                              DropdownMenuItem(
+                                value: o['shopId'] as String,
+                                child: Text(
+                                  ((o['displayName'] as String?)?.trim()
+                                              .isNotEmpty ==
+                                          true
+                                      ? '${o['displayName']} · ${o['email']}'
+                                      : '${o['email']}'),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: (value) =>
+                              setState(() => _selectedShopId = value),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      FilledButton.icon(
+                        onPressed: _busy ? null : _createUser,
+                        icon: const Icon(Icons.person_add_outlined),
+                        label: Text(_busy
+                            ? 'Creating…'
+                            : _newRole == UserRole.owner
+                                ? 'Create owner account'
+                                : 'Create attendant account'),
+                      ),
+                    ]),
+              ),
+              const SizedBox(height: 20),
+              Text('Users', style: textTheme.titleMedium),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final f in [
+                  ('all', 'All'),
+                  ('owner', 'Owners'),
+                  ('attendant', 'Attendants'),
+                  ('admin', 'Admins'),
+                ])
+                  ChoiceChip(
+                    label: Text(f.$2),
+                    selected: _roleFilter == f.$1,
+                    onSelected: (_) => setState(() => _roleFilter = f.$1),
+                  ),
+              ]),
+              const SizedBox(height: 12),
+              SearchField(
+                  hint: 'Search name or email',
+                  onChanged: (value) => setState(() => _query = value)),
+              const SizedBox(height: 8),
+              if (_filtered.isEmpty)
+                const EmptyState('No users match.')
+              else
+                for (final u in _filtered)
+                  ShopCard(
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.person_outline),
+                      title: Text(
+                          ((u['displayName'] as String?)?.trim().isNotEmpty ==
+                                  true
+                              ? u['displayName'] as String
+                              : u['email'] as String)),
+                      subtitle: Text(
+                          '${u['email']}\n${_capitalized(u['role'] as String)} · ${_shopShort(u['shopId'] as String)}${_createdLabel(u)}'),
+                      isThreeLine: true,
+                      trailing: u['userId'] == widget.session.userId
+                          ? const BadgeLabel('You',
+                              color: DukenyiColors.primary)
+                          : u['role'] == 'admin'
+                              ? const BadgeLabel('Admin',
+                                  color: DukenyiColors.accent)
+                              : PopupMenuButton<String>(
+                                  onSelected: (value) {
+                                    if (value == 'edit') _editUser(u);
+                                    if (value == 'delete') _confirmDelete(u);
+                                  },
+                                  itemBuilder: (_) => const [
+                                    PopupMenuItem(
+                                        value: 'edit',
+                                        child: Text('Edit name / role')),
+                                    PopupMenuItem(
+                                        value: 'delete',
+                                        child: Text('Remove access')),
+                                  ],
+                                ),
+                    ),
+                  ),
+              const SizedBox(height: 20),
+              Text('Recent sales', style: textTheme.titleMedium),
+              const SizedBox(height: 8),
+              if (recentSales.isEmpty)
+                const EmptyState('No sales recorded yet.')
+              else
+                for (final s in recentSales)
+                  ShopCard(
+                    child: Row(children: [
+                      Expanded(
+                          child: Text(
+                              '${_saleDateLabel(s)} · ${s['paymentMethod'] ?? ''} · ${_shopShort(s['shopId'] as String? ?? '')}')),
+                      Text(money((s['total'] as num?)?.toInt() ?? 0),
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: [FontFeature.tabularFigures()])),
+                    ]),
+                  ),
+            ]),
+    );
+  }
+
+  String _createdLabel(Map<String, dynamic> user) {
+    final parsed = DateTime.tryParse(user['createdAt']?.toString() ?? '');
+    return parsed == null ? '' : ' · since ${dateLabel(parsed)}';
+  }
+
+  String _saleDateLabel(Map<String, dynamic> sale) {
+    final parsed = DateTime.tryParse(sale['createdAt']?.toString() ?? '');
+    return parsed == null ? '' : dateLabel(parsed);
+  }
+}
+
+class _EditUserDialog extends StatefulWidget {
+  final Map<String, dynamic> user;
+  const _EditUserDialog({required this.user});
+
+  @override
+  State<_EditUserDialog> createState() => _EditUserDialogState();
+}
+
+class _EditUserDialogState extends State<_EditUserDialog> {
+  late final TextEditingController _name = TextEditingController(
+      text: (widget.user['displayName'] as String?) ?? '');
+  late UserRole _role = widget.user['role'] == 'attendant'
+      ? UserRole.attendant
+      : UserRole.owner;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Edit user'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(widget.user['email'] as String,
+            style: Theme.of(context).textTheme.bodySmall),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _name,
+          decoration: const InputDecoration(labelText: 'Full name'),
+        ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<UserRole>(
+          initialValue: _role,
+          decoration: const InputDecoration(labelText: 'Role'),
+          items: const [
+            DropdownMenuItem(value: UserRole.owner, child: Text('Owner')),
+            DropdownMenuItem(
+                value: UserRole.attendant, child: Text('Attendant')),
+          ],
+          onChanged: (value) {
+            if (value != null) setState(() => _role = value);
+          },
+        ),
+      ]),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel')),
+        FilledButton(
+          onPressed: _name.text.trim().isEmpty
+              ? null
+              : () => Navigator.pop(context, <String, String>{
+                    'displayName': _name.text.trim(),
+                    'role': _role.name,
+                  }),
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}

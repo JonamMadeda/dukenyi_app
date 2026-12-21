@@ -1,4 +1,4 @@
-enum UserRole { owner, attendant }
+enum UserRole { owner, attendant, admin }
 
 enum PaymentMethod { cash, mpesa }
 

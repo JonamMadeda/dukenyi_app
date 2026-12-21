@@ -9,6 +9,7 @@ export default defineConfig({
       source: "src/index.ts",
       env: {
         OWNER_ALLOWLIST: { value: process.env.OWNER_ALLOWLIST, required: true },
+        ADMIN_EMAIL: { value: process.env.ADMIN_EMAIL, required: true },
         APP_ORIGIN: { value: process.env.APP_ORIGIN, required: false },
       },
     },
