@@ -82,6 +82,12 @@ Future<void> _installWithProgress(
               statusText = 'Update installed.';
             default:
               errorText = event.value ?? 'Update failed (${event.status.name}).';
+              if (event.status == OtaStatus.INSTALLATION_ERROR) {
+                errorText =
+                    '$errorText\n\nIf Android reports a signature conflict, '
+                    'uninstall the old app, then download the latest APK '
+                    'from ${UpdaterConfig.landingUrl} and install it fresh.';
+              }
           }
         }
         return AlertDialog(
@@ -121,11 +127,16 @@ Future<void> checkForUpdatesManually(BuildContext context) async {
     return;
   }
   showMessage(context, 'Checking for updates…');
-  final info = await AppUpdater().checkForUpdate();
+  final result = await const AppUpdater().checkDetailed();
   if (!context.mounted) return;
-  if (info == null) {
+  if (result.error != null) {
+    showMessage(context,
+        'Could not check for updates (${result.error}). Check your connection and try again.');
+    return;
+  }
+  if (result.update == null) {
     showMessage(context, 'You are on the latest version.');
     return;
   }
-  await showUpdateDialog(context, info);
+  await showUpdateDialog(context, result.update!);
 }

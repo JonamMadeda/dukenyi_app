@@ -53,5 +53,46 @@ void main() {
     test('returns null without a tag', () {
       expect(parseLatestRelease(const {}), isNull);
     });
+
+    test('prefers universal asset over abi-specific splits', () {
+      final withSplits = <String, dynamic>{
+        ...payload,
+        'assets': [
+          {
+            'name': 'Dukenyi-v1.2.0-arm64-v8a.apk',
+            'browser_download_url': 'https://example.com/arm64.apk'
+          },
+          {
+            'name': 'Dukenyi-v1.2.0.apk',
+            'browser_download_url': 'https://example.com/universal.apk'
+          },
+          {
+            'name': 'Dukenyi-v1.2.0-armeabi-v7a.apk',
+            'browser_download_url': 'https://example.com/armeabi.apk'
+          },
+        ],
+      };
+      final info = parseLatestRelease(withSplits, deviceAbi: 'armeabi-v7a');
+      expect(info!.assetName, 'Dukenyi-v1.2.0.apk');
+    });
+
+    test('falls back to device abi asset when no universal exists', () {
+      final splitsOnly = <String, dynamic>{
+        ...payload,
+        'assets': [
+          {
+            'name': 'Dukenyi-v1.2.0-arm64-v8a.apk',
+            'browser_download_url': 'https://example.com/arm64.apk'
+          },
+          {
+            'name': 'Dukenyi-v1.2.0-armeabi-v7a.apk',
+            'browser_download_url': 'https://example.com/armeabi.apk'
+          },
+        ],
+      };
+      final info =
+          parseLatestRelease(splitsOnly, deviceAbi: 'armeabi-v7a');
+      expect(info!.assetName, contains('armeabi'));
+    });
   });
 }

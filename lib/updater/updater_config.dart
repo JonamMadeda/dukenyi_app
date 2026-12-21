@@ -15,4 +15,9 @@ class UpdaterConfig {
 
   static String get latestReleaseUrl =>
       'https://api.github.com/repos/$githubRepo/releases/latest';
+
+  /// Public landing page (fallback manual download if an in-place
+  /// update is rejected, e.g. by a signing-key change).
+  static const landingUrl =
+      'https://jonammadeda.github.io/dukenyi_landing_page/';
 }

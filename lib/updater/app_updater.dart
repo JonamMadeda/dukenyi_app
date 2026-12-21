@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -20,6 +21,15 @@ class UpdateInfo {
     this.notes,
     required this.releaseUrl,
   });
+}
+
+/// Outcome of a detailed update check (manual flows show the reason,
+/// the silent startup check only acts on [update]).
+class UpdateCheckResult {
+  final UpdateInfo? update;
+  final String? error;
+  const UpdateCheckResult({this.update, this.error});
+  bool get checkedOk => error == null;
 }
 
 List<int> _versionParts(String version) => version
@@ -47,30 +57,55 @@ int compareVersions(String a, String b) {
 bool isNewerVersion(String latest, String current) =>
     compareVersions(latest, current) > 0;
 
-/// Parses a GitHub `releases/latest` payload, preferring the
-/// `app-release.apk` asset (falling back to the first `.apk` asset).
+const _abiMarkers = ['arm64-v8a', 'armeabi-v7a', 'x86_64'];
+
+/// Parses a GitHub `releases/latest` payload and selects the best APK:
+/// 1. the legacy `app-release.apk` universal asset,
+/// 2. any universal APK (no ABI marker in the name),
+/// 3. an APK matching [deviceAbi] when given,
+/// 4. the first APK asset.
 /// Returns null when the payload has no usable APK.
-UpdateInfo? parseLatestRelease(Map<String, dynamic> json) {
+UpdateInfo? parseLatestRelease(Map<String, dynamic> json,
+    {String? deviceAbi}) {
   final tag = json['tag_name'] as String?;
   if (tag == null || tag.isEmpty) return null;
   final assets = json['assets'];
   if (assets is! List) return null;
-  Map<String, dynamic>? chosen;
+  final apkAssets = <Map<String, dynamic>>[];
   for (final asset in assets) {
-    if (asset is! Map<String, dynamic>) continue;
-    final name = asset['name'] as String? ?? '';
-    if (name == 'app-release.apk') {
+    if (asset is Map<String, dynamic> &&
+        (asset['name'] as String? ?? '').endsWith('.apk')) {
+      apkAssets.add(asset);
+    }
+  }
+  if (apkAssets.isEmpty) return null;
+  String nameOf(Map<String, dynamic> a) => a['name'] as String? ?? '';
+  Map<String, dynamic>? chosen;
+  for (final asset in apkAssets) {
+    if (nameOf(asset) == 'app-release.apk') {
       chosen = asset;
       break;
     }
-    chosen ??= name.endsWith('.apk') ? asset : null;
   }
-  final url = chosen?['browser_download_url'] as String?;
-  if (chosen == null || url == null || url.isEmpty) return null;
+  chosen ??= apkAssets.cast<Map<String, dynamic>?>().firstWhere(
+        (a) => !_abiMarkers.any((m) => nameOf(a!).contains(m)),
+        orElse: () => null,
+      );
+  if (chosen == null && deviceAbi != null) {
+    for (final asset in apkAssets) {
+      if (nameOf(asset).contains(deviceAbi)) {
+        chosen = asset;
+        break;
+      }
+    }
+  }
+  chosen ??= apkAssets.first;
+  final url = chosen['browser_download_url'] as String?;
+  if (url == null || url.isEmpty) return null;
   return UpdateInfo(
     version: tag.replaceFirst(RegExp(r'^v'), ''),
     downloadUrl: url,
-    assetName: chosen['name'] as String? ?? 'app-release.apk',
+    assetName: nameOf(chosen),
     notes: json['body'] as String?,
     releaseUrl: json['html_url'] as String? ?? '',
   );
@@ -78,8 +113,8 @@ UpdateInfo? parseLatestRelease(Map<String, dynamic> json) {
 
 /// Checks GitHub Releases for a newer version and installs it in place
 /// (Android APK install-over; same signing key required -- see
-/// android/key.properties setup). All failures are silent (null/false)
-/// so update checks never break the offline-first app.
+/// android/key.properties setup). All failures are silent (null)
+/// for the startup check so update checks never break the offline app.
 class AppUpdater {
   const AppUpdater();
 
@@ -89,27 +124,72 @@ class AppUpdater {
   /// Returns update info when the latest GitHub release is newer than
   /// the installed version, otherwise null.
   Future<UpdateInfo?> checkForUpdate() async {
-    if (!UpdaterConfig.isConfigured) return null;
-    final client = http.Client();
-    try {
-      final response = await client
-          .get(
-            Uri.parse(UpdaterConfig.latestReleaseUrl),
-            headers: const {'Accept': 'application/vnd.github+json'},
-          )
-          .timeout(const Duration(seconds: 20));
-      if (response.statusCode != 200) return null;
-      final decoded = jsonDecode(response.body);
-      if (decoded is! Map<String, dynamic>) return null;
-      final info = parseLatestRelease(decoded);
-      if (info == null) return null;
-      final package = await PackageInfo.fromPlatform();
-      return isNewerVersion(info.version, package.version) ? info : null;
-    } catch (_) {
-      return null;
-    } finally {
-      client.close();
+    final result = await checkDetailed();
+    return result.update;
+  }
+
+  /// Detailed check used by manual flows: distinguishes "up to date"
+  /// from "could not check" (network / GitHub rate limit / bad payload).
+  /// Retries once after a short delay on transient failures.
+  Future<UpdateCheckResult> checkDetailed() async {
+    if (!UpdaterConfig.isConfigured) {
+      return const UpdateCheckResult(error: 'not_configured');
     }
+    String? deviceAbi;
+    if (isAndroid) {
+      try {
+        deviceAbi = await OtaUpdate().getAbi();
+      } catch (_) {
+        deviceAbi = null;
+      }
+    }
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final client = http.Client();
+      try {
+        final response = await client
+            .get(
+              Uri.parse(UpdaterConfig.latestReleaseUrl),
+              headers: const {
+                'Accept': 'application/vnd.github+json',
+                'User-Agent': 'Dukenyi-Updater',
+              },
+            )
+            .timeout(const Duration(seconds: 20));
+        if (response.statusCode == 403 || response.statusCode == 429) {
+          if (attempt == 0) {
+            await Future.delayed(const Duration(seconds: 2));
+            continue;
+          }
+          return const UpdateCheckResult(error: 'rate_limited');
+        }
+        if (response.statusCode != 200) {
+          return UpdateCheckResult(error: 'http_${response.statusCode}');
+        }
+        final decoded = jsonDecode(response.body);
+        if (decoded is! Map<String, dynamic>) {
+          return const UpdateCheckResult(error: 'bad_response');
+        }
+        final info =
+            parseLatestRelease(decoded, deviceAbi: deviceAbi);
+        if (info == null) {
+          return const UpdateCheckResult(error: 'no_apk_asset');
+        }
+        final package = await PackageInfo.fromPlatform();
+        return UpdateCheckResult(
+          update:
+              isNewerVersion(info.version, package.version) ? info : null,
+        );
+      } catch (_) {
+        if (attempt == 0) {
+          await Future.delayed(const Duration(seconds: 2));
+          continue;
+        }
+        return const UpdateCheckResult(error: 'network');
+      } finally {
+        client.close();
+      }
+    }
+    return const UpdateCheckResult(error: 'network');
   }
 
   /// Downloads the release APK and opens the Android installer.

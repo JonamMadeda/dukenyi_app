@@ -258,29 +258,45 @@ class DukenyiApp extends StatefulWidget {
   State<DukenyiApp> createState() => _DukenyiAppState();
 }
 
-class _DukenyiAppState extends State<DukenyiApp> {
+class _DukenyiAppState extends State<DukenyiApp>
+    with WidgetsBindingObserver {
   late final ShopStore store = widget.store ?? MockShopStore();
   late UserRole role = widget.initialRole;
   int tab = 0;
   static const titles = ['Dashboard', 'POS', 'Sales', 'Stock Management'];
   List<int> get visibleTabs =>
       role == UserRole.owner ? const [0, 1, 2, 3] : const [0, 1, 3];
+  bool _updatePrompted = false;
+
   @override
   void initState() {
     super.initState();
-    // Silent GitHub release check on Android: offer the update dialog
-    // when a newer APK is published. No-ops on web and when unconfigured.
-    if (const AppUpdater().isAndroid && UpdaterConfig.isConfigured) {
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        final info = await const AppUpdater().checkForUpdate();
-        if (!mounted || info == null) return;
-        await showUpdateDialog(context, info);
-      });
+    WidgetsBinding.instance.addObserver(this);
+    _maybePromptUpdate();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _maybePromptUpdate();
+  }
+
+  /// Silent GitHub release check on Android: offer the update dialog
+  /// when a newer APK is published. Runs on start and again whenever
+  /// the app resumes (at most one prompt per app session).
+  Future<void> _maybePromptUpdate() async {
+    if (_updatePrompted) return;
+    if (!const AppUpdater().isAndroid || !UpdaterConfig.isConfigured) {
+      return;
     }
+    final info = await const AppUpdater().checkForUpdate();
+    if (!mounted || info == null) return;
+    _updatePrompted = true;
+    await showUpdateDialog(context, info);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     // Only dispose a store this widget created. An externally supplied
     // store (from ShopBootstrap) outlives sign-out/sign-in cycles and
     // must stay usable for the next signed-in user.
