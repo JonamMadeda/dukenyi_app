@@ -1,0 +1,123 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'nereacolors.dart';
+
+class NereaTheme {
+  static ThemeData get light => ThemeData(
+        useMaterial3: true,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: NereaColors.primary,
+          primary: NereaColors.primary,
+          surface: NereaColors.background,
+          error: NereaColors.error,
+        ),
+        scaffoldBackgroundColor: NereaColors.background,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: NereaColors.primary,
+          foregroundColor: Colors.white,
+          titleTextStyle: TextStyle(
+            fontFamily: 'Inter',
+            color: Colors.white,
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -0.2,
+          ),
+          toolbarTextStyle: TextStyle(
+            fontFamily: 'Inter',
+            color: Colors.white,
+            fontSize: 14,
+            height: 1.4,
+          ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: NereaColors.primary,
+            minimumSize: const Size(48, 48),
+          ),
+        ),
+        floatingActionButtonTheme: const FloatingActionButtonThemeData(
+          backgroundColor: NereaColors.accent,
+          foregroundColor: Colors.white,
+        ),
+        inputDecorationTheme: const InputDecorationTheme(
+          border: OutlineInputBorder(),
+          filled: true,
+          fillColor: Colors.white,
+        ),
+        textTheme: const TextTheme(
+          headlineSmall: TextStyle(
+            fontFamily: 'Inter',
+            color: NereaColors.textPrimary,
+            fontSize: 24,
+            height: 1.25,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.4,
+          ),
+          titleLarge: TextStyle(
+            fontFamily: 'Inter',
+            color: NereaColors.textPrimary,
+            fontSize: 20,
+            height: 1.3,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -0.2,
+          ),
+          titleMedium: TextStyle(
+            fontFamily: 'Inter',
+            color: NereaColors.textPrimary,
+            fontSize: 17,
+            height: 1.35,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -0.1,
+          ),
+          titleSmall: TextStyle(
+            fontFamily: 'Inter',
+            color: NereaColors.textPrimary,
+            fontSize: 15,
+            height: 1.4,
+            fontWeight: FontWeight.w600,
+          ),
+          bodyLarge: TextStyle(
+            fontFamily: 'Inter',
+            color: NereaColors.textPrimary,
+            fontSize: 16,
+            height: 1.45,
+          ),
+          bodyMedium: TextStyle(
+            fontFamily: 'Inter',
+            color: NereaColors.textPrimary,
+            fontSize: 14,
+            height: 1.45,
+          ),
+          bodySmall: TextStyle(
+            fontFamily: 'Inter',
+            color: NereaColors.textSecondary,
+            fontSize: 13,
+            height: 1.4,
+          ),
+          labelLarge: TextStyle(
+            fontFamily: 'Inter',
+            color: NereaColors.textPrimary,
+            fontSize: 14,
+            height: 1.3,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.1,
+          ),
+          labelMedium: TextStyle(
+            fontFamily: 'Inter',
+            color: NereaColors.textSecondary,
+            fontSize: 12,
+            height: 1.35,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.5,
+          ),
+          labelSmall: TextStyle(
+            fontFamily: 'Inter',
+            color: NereaColors.textSecondary,
+            fontSize: 11,
+            height: 1.35,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.8,
+          ),
+        ),
+      );
+}

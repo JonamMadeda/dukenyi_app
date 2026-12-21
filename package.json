@@ -1,0 +1,19 @@
+{
+  "scripts": {
+    "build": "tsc --noEmit -p tsconfig.json",
+    "dev": "neon dev",
+    "db:migrate": "node --env-file=.env.local scripts/apply-schema.mjs"
+  },
+  "dependencies": {
+    "@neon/config": "^1.18.1",
+    "@neon/env": "^2.1.30",
+    "@neon/functions": "^0.11.0",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.1.2"
+  }
+}

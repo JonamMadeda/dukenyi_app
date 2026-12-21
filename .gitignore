@@ -1,0 +1,12 @@
+.dart_tool/
+.flutter-plugins*
+.packages
+build/
+.idea/
+*.iml
+.pub-cache/
+.neon
+node_modules/
+.env.local
+android/key.properties
+android/app/upload-keystore.jks

@@ -1,0 +1,76 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../repositories/shop_store.dart';
+import '../theme/nereacolors.dart';
+import '../widgets/common.dart';
+
+class AttendantDashboard extends StatelessWidget {
+  final ShopStore store;
+  final VoidCallback? onViewPos;
+  final VoidCallback? onViewStock;
+  const AttendantDashboard({
+    super.key,
+    required this.store,
+    this.onViewPos,
+    this.onViewStock,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final low = store.products.where((p) => p.isLowStock).toList()
+      ..sort((a, b) => a.quantity.compareTo(b.quantity));
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text('Attendant dashboard',
+            style: Theme.of(context).textTheme.headlineSmall),
+        const SizedBox(height: 16),
+        FilledButton.icon(
+            onPressed: onViewPos,
+            icon: const Icon(Icons.point_of_sale),
+            label: const Text('Record a sale')),
+        const SizedBox(height: 20),
+        Row(children: [
+          Expanded(
+              child: Text('Needs restocking',
+                  style: Theme.of(context).textTheme.titleLarge)),
+          if (onViewStock != null)
+            TextButton(onPressed: onViewStock, child: const Text('View list')),
+        ]),
+        if (low.isEmpty) const EmptyState('No products need restocking'),
+        for (final p in low)
+          ShopCard(
+              child: Row(children: [
+            Expanded(child: Text(p.name)),
+            BadgeLabel('${p.quantity} left', color: NereaColors.accent),
+          ])),
+      ],
+    );
+  }
+}
+
+class AttendantStockScreen extends StatelessWidget {
+  final ShopStore store;
+  const AttendantStockScreen({super.key, required this.store});
+
+  @override
+  Widget build(BuildContext context) {
+    final low = store.products.where((p) => p.isLowStock).toList()
+      ..sort((a, b) => a.quantity.compareTo(b.quantity));
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text('Needs restocking',
+            style: Theme.of(context).textTheme.headlineSmall),
+        const SizedBox(height: 12),
+        if (low.isEmpty) const EmptyState('No products need restocking'),
+        for (final p in low)
+          ShopCard(
+              child: Row(children: [
+            Expanded(child: Text(p.name)),
+            BadgeLabel('${p.quantity} left', color: NereaColors.accent),
+          ])),
+      ],
+    );
+  }
+}
