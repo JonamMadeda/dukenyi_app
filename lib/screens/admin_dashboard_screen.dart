@@ -4,7 +4,6 @@ import '../models/userrole.dart';
 import '../neon/neon_api.dart';
 import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
-import 'shop_data_viewer_screen.dart';
 
 /// Platform administrator shell with separate pages:
 /// Overview (platform/user counts + access audit log), Users
@@ -280,69 +279,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
   }
 
-  /// Audited break-glass access to one shop's data (reason required).
-  Future<void> _accessShopData(Map<String, dynamic> owner) async {
-    final shopId = owner['shopId'] as String;
-    final controller = TextEditingController();
-    final reason = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Access shop data'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(
-                'This opens the full snapshot for shop $shopId. '
-                'The access and your reason are recorded in the audit log.',
-                style: Theme.of(context).textTheme.bodySmall),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Reason (required, logged)',
-                helperText: 'At least 10 characters, e.g. '
-                    '"Support visit requested by owner"',
-              ),
-              onChanged: (_) => setDialogState(() {}),
-            ),
-          ]),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Cancel')),
-            FilledButton(
-              onPressed: controller.text.trim().length < 10
-                  ? null
-                  : () => Navigator.pop(dialogContext, controller.text.trim()),
-              child: const Text('Access data'),
-            ),
-          ],
-        ),
-      ),
-    );
-    controller.dispose();
-    if (reason == null || !mounted) return;
-    try {
-      final token = await widget.api.fetchToken();
-      final result = await widget.api.adminAccessShop(token, shopId, reason);
-      if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => ShopDataViewerScreen(
-            shopId: shopId,
-            reason: reason,
-            data: result['data'] as Map<String, dynamic>,
-          ),
-        ),
-      );
-      await _load();
-    } catch (e) {
-      if (!mounted) return;
-      showMessage(context, _message(e));
-    }
-  }
-
   String _capitalized(String value) =>
       value.isEmpty ? value : '${value[0].toUpperCase()}${value.substring(1)}';
 
@@ -409,7 +345,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         onSelected: (value) {
                           if (value == 'edit') _editUser(u);
                           if (value == 'suspend') _toggleSuspend(u);
-                          if (value == 'access') _accessShopData(u);
                           if (value == 'delete') _confirmDelete(u);
                         },
                         itemBuilder: (_) => [
@@ -420,10 +355,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                               value: 'suspend',
                               child: Text(
                                   suspended ? 'Reactivate access' : 'Suspend access')),
-                          if (u['role'] == 'owner')
-                            const PopupMenuItem(
-                                value: 'access',
-                                child: Text('Access shop data…')),
                           const PopupMenuItem(
                               value: 'delete',
                               child: Text('Remove access')),
@@ -439,9 +370,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final users = (_overview?['users'] as Map<String, dynamic>?) ?? const {};
     final recentUsers =
         (_overview?['recentUsers'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ??
-            const <Map<String, dynamic>>[];
-    final accessLog =
-        (_overview?['accessLog'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ??
             const <Map<String, dynamic>>[];
     return ListView(padding: const EdgeInsets.fromLTRB(16, 20, 16, 24), children: [
       Text('Platform overview', style: textTheme.headlineSmall),
@@ -471,30 +399,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           const EmptyState('No users yet.')
         else
           for (final u in recentUsers) _userTile(u, showMenu: false),
-        const SizedBox(height: 12),
-        Text('Admin access log', style: textTheme.titleMedium),
-        const SizedBox(height: 8),
-        if (accessLog.isEmpty)
-          const EmptyState('No audited shop-data access yet.')
-        else
-          for (final entry in accessLog)
-            ShopCard(
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.lock_open_outlined),
-                title: Text(entry['reason']?.toString() ?? ''),
-                subtitle: Text(
-                    '${entry['adminEmail'] ?? ''} · ${_shopShort(entry['shopId']?.toString() ?? '')} · ${_accessDateLabel(entry)}'),
-                isThreeLine: true,
-              ),
-            ),
+        // No shop-data sections: admins see platform details only.
       ],
     ]);
-  }
-
-  String _accessDateLabel(Map<String, dynamic> entry) {
-    final parsed = DateTime.tryParse(entry['accessedAt']?.toString() ?? '');
-    return parsed == null ? '' : dateLabel(parsed);
   }
 
   Widget _buildUsersPage() {

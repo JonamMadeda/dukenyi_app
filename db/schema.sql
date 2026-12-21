@@ -30,16 +30,11 @@ alter table public.app_users
   add column if not exists status text not null default 'active'
   check (status in ('active', 'suspended'));
 
--- Break-glass audit trail: every admin access to a shop's snapshot
--- data (POST /admin/shop-access) is recorded here with the reason.
-create table if not exists public.admin_access_log (
-  id bigserial primary key,
-  admin_user_id text not null,
-  admin_email text not null,
-  shop_id text not null,
-  reason text not null,
-  accessed_at timestamptz not null default now()
-);
+-- NOTE: there is deliberately no admin access to shop snapshot data.
+-- Admins see platform/account details only (app_users); shop records
+-- stay private to their owner/attendants. (The admin_access_log table
+-- from an earlier break-glass iteration may still exist in deployed
+-- databases; it is no longer read or written by the API.)
 
 -- Keep the role check current on databases created before 'admin' existed.
 alter table public.app_users drop constraint if exists app_users_role_check;

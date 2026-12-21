@@ -308,19 +308,6 @@ class NeonApi {
     return _ok(response);
   }
 
-  /// Break-glass: fetches a shop's snapshot data for support purposes.
-  /// Requires a reason (min. 10 chars); every access is audit-logged
-  /// server-side before the data is returned.
-  Future<Map<String, dynamic>> adminAccessShop(
-      String token, String shopId, String reason) async {
-    final response = await _send((client) => client.post(
-          _apiUri('/admin/shop-access'),
-          headers: _headers(json: true, bearer: token),
-          body: jsonEncode({'shopId': shopId, 'reason': reason}),
-        ));
-    return _ok(response);
-  }
-
   /// Removes a user's app profile (revokes app access; the Neon Auth
   /// login itself remains but is blocked with no_profile).
   Future<Map<String, dynamic>> adminDeleteUser(

@@ -204,7 +204,6 @@ export default async function handler(request: Request): Promise<Response> {
           "POST /admin/users",
           "PATCH /admin/users/:id",
           "DELETE /admin/users/:id",
-          "POST /admin/shop-access",
           "POST /snapshot",
           "GET /snapshot",
         ],
@@ -284,12 +283,9 @@ export default async function handler(request: Request): Promise<Response> {
       const recentUsersRes = await pool.query(
         "select user_id, email, display_name, role, shop_id, status, created_by, created_at " +
         "from public.app_users order by created_at desc limit 10");
-      // Privacy: admins see platform/user counts and the access audit
-      // log only -- never shop sales or revenue figures. Shop data is
-      // available solely through the audited break-glass endpoint.
-      const accessLogRes = await pool.query(
-        "select admin_email, shop_id, reason, accessed_at " +
-        "from public.admin_access_log order by accessed_at desc limit 10");
+      // Privacy: admins see platform/user counts only -- never shop
+      // sales, revenue, or any recorded shop data. There is no admin
+      // endpoint that returns shop snapshot contents.
       return jsonResponse(request, {
         users: {
           total: roleCounts.owner + roleCounts.attendant + roleCounts.admin,
@@ -297,12 +293,6 @@ export default async function handler(request: Request): Promise<Response> {
         },
         shops: (shopsRes.rows[0] as { n: number }).n,
         recentUsers: (recentUsersRes.rows as Record<string, unknown>[]).map(profileRow),
-        accessLog: (accessLogRes.rows as Record<string, unknown>[]).map((r) => ({
-          adminEmail: r.admin_email,
-          shopId: r.shop_id,
-          reason: r.reason,
-          accessedAt: r.accessed_at,
-        })),
       });
     }
 
@@ -411,40 +401,6 @@ export default async function handler(request: Request): Promise<Response> {
       if (target.role === "admin") throw new HttpError(403, "cannot_modify_admin");
       await pool.query("delete from public.app_users where user_id = $1", [targetId]);
       return jsonResponse(request, { ok: true, deletedUserId: targetId });
-    }
-
-    if (url.pathname === "/admin/shop-access" && request.method === "POST") {
-      // Break-glass: admins get shop snapshot data only through this
-      // audited endpoint (reason required, logged before the fetch).
-      const { userId: adminId, profile: admin } = await requireAdmin(request);
-      const body = await parseJson(request);
-      const shopId = typeof body.shopId === "string" ? body.shopId : "";
-      const reason = typeof body.reason === "string" ? body.reason.trim() : "";
-      if (!shopId) throw new HttpError(400, "shop_required");
-      if (reason.length < 10) throw new HttpError(400, "reason_required");
-      const ownerCheck = await pool.query(
-        "select user_id from public.app_users where shop_id = $1 and role = 'owner' limit 1",
-        [shopId]);
-      if (ownerCheck.rows.length === 0) {
-        throw new HttpError(400, "shop_not_found");
-      }
-      await pool.query(
-        "insert into public.admin_access_log (admin_user_id, admin_email, shop_id, reason) " +
-          "values ($1, $2, $3, $4)",
-        [adminId, admin.email, shopId, reason]);
-      const { rows } = await pool.query(
-        "select data, updated_at, updated_by from public.shop_snapshots where shop_id = $1",
-        [shopId]);
-      if (rows.length === 0) {
-        throw new HttpError(404, "snapshot_not_found");
-      }
-      const row = rows[0] as Record<string, unknown>;
-      return jsonResponse(request, {
-        shopId,
-        updatedAt: row.updated_at,
-        updatedBy: row.updated_by,
-        data: row.data,
-      });
     }
 
     if (url.pathname === "/attendants" && request.method === "POST") {
