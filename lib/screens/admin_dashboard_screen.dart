@@ -5,10 +5,11 @@ import '../neon/neon_api.dart';
 import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
 
-/// Platform administrator dashboard. One admin account (the single
-/// ADMIN_EMAIL) sees every shop/user on Dukenyi, onboards new owners
-/// and attendants, and can edit roles or remove a user's app access.
-/// Admins have no shop POS access -- this is the top-level view only.
+/// Platform administrator shell with separate pages:
+/// Overview (platform stats + recents), Users (search/filter/manage),
+/// and Onboard (create new owner/attendant accounts). One admin account
+/// (the single ADMIN_EMAIL) signs in here; admins have no shop POS
+/// access -- this is the top-level view only.
 class AdminDashboardScreen extends StatefulWidget {
   final NeonApi api;
   final NeonSession session;
@@ -37,6 +38,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   String? _error;
   String _roleFilter = 'all';
   String _query = '';
+  int _page = 0;
   UserRole _newRole = UserRole.owner;
   String? _selectedShopId;
 
@@ -151,6 +153,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       if (!mounted) return;
       showMessage(context, 'User created: $email');
       await _load();
+      if (!mounted) return;
+      setState(() => _page = 1);
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = _message(e));
@@ -225,6 +229,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   String _shopShort(String shopId) =>
       shopId.length > 18 ? '${shopId.substring(0, 15)}…' : shopId;
 
+  String _createdLabel(Map<String, dynamic> user) {
+    final parsed = DateTime.tryParse(user['createdAt']?.toString() ?? '');
+    return parsed == null ? '' : ' · since ${dateLabel(parsed)}';
+  }
+
   Widget _statCard(String label, String value) => ShopCard(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(label.toUpperCase(),
@@ -243,15 +252,270 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         ]),
       );
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _errorBanner() {
+    if (_error == null) return const SizedBox.shrink();
+    return Column(children: [
+      const SizedBox(height: 12),
+      Text(_error!,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: DukenyiColors.error)),
+      Center(
+          child: TextButton(
+              onPressed: _loading ? null : _load,
+              child: const Text('Retry'))),
+    ]);
+  }
+
+  Widget _userTile(Map<String, dynamic> u, {bool showMenu = true}) {
+    final isSelf = u['userId'] == widget.session.userId;
+    final isAdmin = u['role'] == 'admin';
+    return ShopCard(
+      child: ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.person_outline),
+        title: Text(((u['displayName'] as String?)?.trim().isNotEmpty == true
+            ? u['displayName'] as String
+            : u['email'] as String)),
+        subtitle: Text(
+            '${u['email']}\n${_capitalized(u['role'] as String)} · ${_shopShort(u['shopId'] as String)}${_createdLabel(u)}'),
+        isThreeLine: true,
+        trailing: isSelf
+            ? const BadgeLabel('You', color: DukenyiColors.primary)
+            : isAdmin
+                ? const BadgeLabel('Admin', color: DukenyiColors.accent)
+                : showMenu
+                    ? PopupMenuButton<String>(
+                        onSelected: (value) {
+                          if (value == 'edit') _editUser(u);
+                          if (value == 'delete') _confirmDelete(u);
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                              value: 'edit',
+                              child: Text('Edit name / role')),
+                          PopupMenuItem(
+                              value: 'delete',
+                              child: Text('Remove access')),
+                        ],
+                      )
+                    : null,
+      ),
+    );
+  }
+
+  Widget _buildOverviewPage() {
     final textTheme = Theme.of(context).textTheme;
     final users = (_overview?['users'] as Map<String, dynamic>?) ?? const {};
     final sales = (_overview?['sales'] as Map<String, dynamic>?) ?? const {};
+    final recentUsers =
+        (_overview?['recentUsers'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ??
+            const <Map<String, dynamic>>[];
     final recentSales =
         (_overview?['recentSales'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ??
             const <Map<String, dynamic>>[];
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 20, 16, 24), children: [
+      Text('Platform overview', style: textTheme.headlineSmall),
+      const SizedBox(height: 4),
+      Text('Top-level view across all shops on Dukenyi.',
+          style: textTheme.bodySmall),
+      _errorBanner(),
+      if (_overview != null) ...[
+        const SizedBox(height: 16),
+        Row(children: [
+          Expanded(child: _statCard('Users', '${users['total'] ?? 0}')),
+          const SizedBox(width: 12),
+          Expanded(child: _statCard('Shops', '${_overview!['shops'] ?? 0}')),
+        ]),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(child: _statCard('Owners', '${users['owner'] ?? 0}')),
+          const SizedBox(width: 12),
+          Expanded(
+              child: _statCard('Attendants', '${users['attendant'] ?? 0}')),
+        ]),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(
+              child: _statCard(
+                  'Sales (all time)', '${sales['totalTransactions'] ?? 0}')),
+          const SizedBox(width: 12),
+          Expanded(
+              child: _statCard('Revenue (30 days)',
+                  money((sales['revenueLast30Days'] as num?)?.toInt() ?? 0))),
+        ]),
+        const SizedBox(height: 10),
+        _statCard('Revenue (all time)',
+            money((sales['revenueAllTime'] as num?)?.toInt() ?? 0)),
+        const SizedBox(height: 20),
+        Text('Recent users', style: textTheme.titleMedium),
+        const SizedBox(height: 8),
+        if (recentUsers.isEmpty)
+          const EmptyState('No users yet.')
+        else
+          for (final u in recentUsers) _userTile(u, showMenu: false),
+        const SizedBox(height: 12),
+        Text('Recent sales', style: textTheme.titleMedium),
+        const SizedBox(height: 8),
+        if (recentSales.isEmpty)
+          const EmptyState('No sales recorded yet.')
+        else
+          for (final s in recentSales)
+            ShopCard(
+              child: Row(children: [
+                Expanded(
+                    child: Text(
+                        '${_saleDateLabel(s)} · ${s['paymentMethod'] ?? ''} · ${_shopShort(s['shopId'] as String? ?? '')}')),
+                Text(money((s['total'] as num?)?.toInt() ?? 0),
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: [FontFeature.tabularFigures()])),
+              ]),
+            ),
+      ],
+    ]);
+  }
 
+  Widget _buildUsersPage() {
+    final textTheme = Theme.of(context).textTheme;
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 20, 16, 24), children: [
+      Text('Users', style: textTheme.headlineSmall),
+      const SizedBox(height: 4),
+      Text('Everyone with a Dukenyi login, across all shops.',
+          style: textTheme.bodySmall),
+      _errorBanner(),
+      const SizedBox(height: 16),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final f in [
+          ('all', 'All'),
+          ('owner', 'Owners'),
+          ('attendant', 'Attendants'),
+          ('admin', 'Admins'),
+        ])
+          ChoiceChip(
+            label: Text(f.$2),
+            selected: _roleFilter == f.$1,
+            onSelected: (_) => setState(() => _roleFilter = f.$1),
+          ),
+      ]),
+      const SizedBox(height: 12),
+      SearchField(
+          hint: 'Search name or email',
+          onChanged: (value) => setState(() => _query = value)),
+      const SizedBox(height: 8),
+      if (_loading && _users.isEmpty)
+        const Center(child: CircularProgressIndicator())
+      else if (_filtered.isEmpty)
+        const EmptyState('No users match.')
+      else
+        for (final u in _filtered) _userTile(u),
+    ]);
+  }
+
+  Widget _buildOnboardPage() {
+    final textTheme = Theme.of(context).textTheme;
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 20, 16, 24), children: [
+      Text('Onboard a new user', style: textTheme.headlineSmall),
+      const SizedBox(height: 4),
+      Text('Owners get a fresh shop automatically. Attendants join an '
+          'existing owner\'s shop.',
+          style: textTheme.bodySmall),
+      _errorBanner(),
+      const SizedBox(height: 16),
+      ShopCard(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          SegmentedButton<UserRole>(
+            segments: const [
+              ButtonSegment(value: UserRole.owner, label: Text('Owner')),
+              ButtonSegment(
+                  value: UserRole.attendant, label: Text('Attendant')),
+            ],
+            selected: {_newRole},
+            onSelectionChanged: (selection) =>
+                setState(() => _newRole = selection.first),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _name,
+            enabled: !_busy,
+            keyboardType: TextInputType.name,
+            decoration: const InputDecoration(
+              labelText: 'Full name',
+              prefixIcon: Icon(Icons.person_outline),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _email,
+            enabled: !_busy,
+            keyboardType: TextInputType.emailAddress,
+            decoration: const InputDecoration(
+              labelText: 'Email',
+              prefixIcon: Icon(Icons.email_outlined),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _password,
+            enabled: !_busy,
+            obscureText: _obscure,
+            decoration: InputDecoration(
+              labelText: 'Temporary password',
+              helperText: 'At least 8 characters',
+              prefixIcon: const Icon(Icons.lock_outline),
+              suffixIcon: IconButton(
+                tooltip: _obscure ? 'Show password' : 'Hide password',
+                icon: Icon(
+                    _obscure ? Icons.visibility : Icons.visibility_off),
+                onPressed: () => setState(() => _obscure = !_obscure),
+              ),
+            ),
+          ),
+          if (_newRole == UserRole.attendant) ...[
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _selectedShopId,
+              decoration: const InputDecoration(
+                labelText: 'Owner shop',
+                prefixIcon: Icon(Icons.storefront_outlined),
+              ),
+              items: [
+                for (final o in _owners)
+                  DropdownMenuItem(
+                    value: o['shopId'] as String,
+                    child: Text(
+                      ((o['displayName'] as String?)?.trim().isNotEmpty ==
+                                  true
+                              ? '${o['displayName']} · ${o['email']}'
+                              : '${o['email']}'),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (value) => setState(() => _selectedShopId = value),
+            ),
+          ],
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _busy ? null : _createUser,
+            icon: const Icon(Icons.person_add_outlined),
+            label: Text(_busy
+                ? 'Creating…'
+                : _newRole == UserRole.owner
+                    ? 'Create owner account'
+                    : 'Create attendant account'),
+          ),
+        ]),
+      ),
+    ]);
+  }
+
+  String _saleDateLabel(Map<String, dynamic> sale) {
+    final parsed = DateTime.tryParse(sale['createdAt']?.toString() ?? '');
+    return parsed == null ? '' : dateLabel(parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: Column(
@@ -279,238 +543,36 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       ),
       body: _loading && _overview == null
           ? const Center(child: CircularProgressIndicator())
-          : ListView(padding: const EdgeInsets.fromLTRB(16, 20, 16, 24), children: [
-              Text('Platform overview', style: textTheme.headlineSmall),
-              const SizedBox(height: 4),
-              Text('Top-level view across all shops on Dukenyi.',
-                  style: textTheme.bodySmall),
-              if (_error != null) ...[
-                const SizedBox(height: 16),
-                Text(_error!,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: DukenyiColors.error)),
-                Center(
-                    child: TextButton(
-                        onPressed: _loading ? null : _load,
-                        child: const Text('Retry'))),
+          : IndexedStack(
+              index: _page,
+              children: [
+                _buildOverviewPage(),
+                _buildUsersPage(),
+                _buildOnboardPage(),
               ],
-              if (_overview != null) ...[
-                const SizedBox(height: 16),
-                Row(children: [
-                  Expanded(child: _statCard('Users', '${users['total'] ?? 0}')),
-                  const SizedBox(width: 12),
-                  Expanded(
-                      child: _statCard('Shops', '${_overview!['shops'] ?? 0}')),
-                ]),
-                const SizedBox(height: 10),
-                Row(children: [
-                  Expanded(
-                      child: _statCard('Owners', '${users['owner'] ?? 0}')),
-                  const SizedBox(width: 12),
-                  Expanded(
-                      child: _statCard(
-                          'Attendants', '${users['attendant'] ?? 0}')),
-                ]),
-                const SizedBox(height: 10),
-                Row(children: [
-                  Expanded(
-                      child: _statCard('Sales (all time)',
-                          '${sales['totalTransactions'] ?? 0}')),
-                  const SizedBox(width: 12),
-                  Expanded(
-                      child: _statCard('Revenue (30 days)',
-                          money((sales['revenueLast30Days'] as num?)?.toInt() ?? 0))),
-                ]),
-                const SizedBox(height: 10),
-                _statCard('Revenue (all time)',
-                    money((sales['revenueAllTime'] as num?)?.toInt() ?? 0)),
-              ],
-              const SizedBox(height: 20),
-              Text('Onboard a new user', style: textTheme.titleMedium),
-              const SizedBox(height: 8),
-              ShopCard(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SegmentedButton<UserRole>(
-                        segments: const [
-                          ButtonSegment(
-                              value: UserRole.owner, label: Text('Owner')),
-                          ButtonSegment(
-                              value: UserRole.attendant,
-                              label: Text('Attendant')),
-                        ],
-                        selected: {_newRole},
-                        onSelectionChanged: (selection) =>
-                            setState(() => _newRole = selection.first),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: _name,
-                        enabled: !_busy,
-                        keyboardType: TextInputType.name,
-                        decoration: const InputDecoration(
-                          labelText: 'Full name',
-                          prefixIcon: Icon(Icons.person_outline),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: _email,
-                        enabled: !_busy,
-                        keyboardType: TextInputType.emailAddress,
-                        decoration: const InputDecoration(
-                          labelText: 'Email',
-                          prefixIcon: Icon(Icons.email_outlined),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: _password,
-                        enabled: !_busy,
-                        obscureText: _obscure,
-                        decoration: InputDecoration(
-                          labelText: 'Temporary password',
-                          helperText: 'At least 8 characters',
-                          prefixIcon: const Icon(Icons.lock_outline),
-                          suffixIcon: IconButton(
-                            tooltip:
-                                _obscure ? 'Show password' : 'Hide password',
-                            icon: Icon(_obscure
-                                ? Icons.visibility
-                                : Icons.visibility_off),
-                            onPressed: () =>
-                                setState(() => _obscure = !_obscure),
-                          ),
-                        ),
-                      ),
-                      if (_newRole == UserRole.attendant) ...[
-                        const SizedBox(height: 12),
-                        DropdownButtonFormField<String>(
-                          initialValue: _selectedShopId,
-                          decoration: const InputDecoration(
-                            labelText: 'Owner shop',
-                            prefixIcon: Icon(Icons.storefront_outlined),
-                          ),
-                          items: [
-                            for (final o in _owners)
-                              DropdownMenuItem(
-                                value: o['shopId'] as String,
-                                child: Text(
-                                  ((o['displayName'] as String?)?.trim()
-                                              .isNotEmpty ==
-                                          true
-                                      ? '${o['displayName']} · ${o['email']}'
-                                      : '${o['email']}'),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                          ],
-                          onChanged: (value) =>
-                              setState(() => _selectedShopId = value),
-                        ),
-                      ],
-                      const SizedBox(height: 16),
-                      FilledButton.icon(
-                        onPressed: _busy ? null : _createUser,
-                        icon: const Icon(Icons.person_add_outlined),
-                        label: Text(_busy
-                            ? 'Creating…'
-                            : _newRole == UserRole.owner
-                                ? 'Create owner account'
-                                : 'Create attendant account'),
-                      ),
-                    ]),
-              ),
-              const SizedBox(height: 20),
-              Text('Users', style: textTheme.titleMedium),
-              const SizedBox(height: 8),
-              Wrap(spacing: 8, runSpacing: 8, children: [
-                for (final f in [
-                  ('all', 'All'),
-                  ('owner', 'Owners'),
-                  ('attendant', 'Attendants'),
-                  ('admin', 'Admins'),
-                ])
-                  ChoiceChip(
-                    label: Text(f.$2),
-                    selected: _roleFilter == f.$1,
-                    onSelected: (_) => setState(() => _roleFilter = f.$1),
-                  ),
-              ]),
-              const SizedBox(height: 12),
-              SearchField(
-                  hint: 'Search name or email',
-                  onChanged: (value) => setState(() => _query = value)),
-              const SizedBox(height: 8),
-              if (_filtered.isEmpty)
-                const EmptyState('No users match.')
-              else
-                for (final u in _filtered)
-                  ShopCard(
-                    child: ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.person_outline),
-                      title: Text(
-                          ((u['displayName'] as String?)?.trim().isNotEmpty ==
-                                  true
-                              ? u['displayName'] as String
-                              : u['email'] as String)),
-                      subtitle: Text(
-                          '${u['email']}\n${_capitalized(u['role'] as String)} · ${_shopShort(u['shopId'] as String)}${_createdLabel(u)}'),
-                      isThreeLine: true,
-                      trailing: u['userId'] == widget.session.userId
-                          ? const BadgeLabel('You',
-                              color: DukenyiColors.primary)
-                          : u['role'] == 'admin'
-                              ? const BadgeLabel('Admin',
-                                  color: DukenyiColors.accent)
-                              : PopupMenuButton<String>(
-                                  onSelected: (value) {
-                                    if (value == 'edit') _editUser(u);
-                                    if (value == 'delete') _confirmDelete(u);
-                                  },
-                                  itemBuilder: (_) => const [
-                                    PopupMenuItem(
-                                        value: 'edit',
-                                        child: Text('Edit name / role')),
-                                    PopupMenuItem(
-                                        value: 'delete',
-                                        child: Text('Remove access')),
-                                  ],
-                                ),
-                    ),
-                  ),
-              const SizedBox(height: 20),
-              Text('Recent sales', style: textTheme.titleMedium),
-              const SizedBox(height: 8),
-              if (recentSales.isEmpty)
-                const EmptyState('No sales recorded yet.')
-              else
-                for (final s in recentSales)
-                  ShopCard(
-                    child: Row(children: [
-                      Expanded(
-                          child: Text(
-                              '${_saleDateLabel(s)} · ${s['paymentMethod'] ?? ''} · ${_shopShort(s['shopId'] as String? ?? '')}')),
-                      Text(money((s['total'] as num?)?.toInt() ?? 0),
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: [FontFeature.tabularFigures()])),
-                    ]),
-                  ),
-            ]),
+            ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _page,
+        onDestinationSelected: (index) => setState(() => _page = index),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.dashboard_outlined),
+            selectedIcon: Icon(Icons.dashboard),
+            label: 'Overview',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.people_outline),
+            selectedIcon: Icon(Icons.people),
+            label: 'Users',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.person_add_outlined),
+            selectedIcon: Icon(Icons.person_add),
+            label: 'Onboard',
+          ),
+        ],
+      ),
     );
-  }
-
-  String _createdLabel(Map<String, dynamic> user) {
-    final parsed = DateTime.tryParse(user['createdAt']?.toString() ?? '');
-    return parsed == null ? '' : ' · since ${dateLabel(parsed)}';
-  }
-
-  String _saleDateLabel(Map<String, dynamic> sale) {
-    final parsed = DateTime.tryParse(sale['createdAt']?.toString() ?? '');
-    return parsed == null ? '' : dateLabel(parsed);
   }
 }
 
