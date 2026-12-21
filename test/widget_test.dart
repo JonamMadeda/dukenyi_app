@@ -1,14 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:nerea_shop/main.dart';
-import 'package:nerea_shop/models/dailysummary.dart';
-import 'package:nerea_shop/repositories/mock/mock_shop_store.dart';
+import 'package:dukenyi/main.dart';
+import 'package:dukenyi/models/dailysummary.dart';
+import 'package:dukenyi/repositories/mock/mock_shop_store.dart';
 
 void main() {
-  testWidgets('Nerea Shop opens on Summary with the expected tab order',
+  testWidgets('Dukenyi opens on Summary with the expected tab order',
       (tester) async {
-    await tester.pumpWidget(const NereaShopApp());
-    expect(find.text('Nerea Shop'), findsOneWidget);
+    await tester.pumpWidget(const DukenyiApp());
+    expect(find.text('Dukenyi'), findsOneWidget);
     expect(find.text('Owner dashboard'), findsWidgets);
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bar.selectedIndex, 0);
@@ -27,7 +27,7 @@ void main() {
 
   testWidgets('restock from the product list shows a preview and updates stock',
       (tester) async {
-    await tester.pumpWidget(const NereaShopApp());
+    await tester.pumpWidget(const DukenyiApp());
     await tester.tap(find.descendant(
       of: find.byType(NavigationBar),
       matching: find.text('Stock'),
@@ -50,7 +50,7 @@ void main() {
 
   testWidgets('mobile checkout records a sale with adjusted quantities',
       (tester) async {
-    await tester.pumpWidget(const NereaShopApp());
+    await tester.pumpWidget(const DukenyiApp());
     await tester.tap(find.text('POS'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Maize Flour 2kg'));
@@ -75,7 +75,7 @@ void main() {
   testWidgets('dashboard records expenses and inventory shows movements',
       (tester) async {
     final store = MockShopStore();
-    await tester.pumpWidget(NereaShopApp(store: store));
+    await tester.pumpWidget(DukenyiApp(store: store));
     await tester.tap(find.text('Expenses'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Record expense'));
@@ -101,7 +101,7 @@ void main() {
 
   testWidgets('attendant preview shows only POS and restock information',
       (tester) async {
-    await tester.pumpWidget(const NereaShopApp());
+    await tester.pumpWidget(const DukenyiApp());
     await tester.tap(find.byTooltip('Preview role'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Attendant'));

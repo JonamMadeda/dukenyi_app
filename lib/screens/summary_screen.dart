@@ -4,7 +4,7 @@ import '../models/dailysummary.dart';
 import '../models/userrole.dart';
 import '../neon/neon_api.dart';
 import '../repositories/shop_store.dart';
-import '../theme/nereacolors.dart';
+import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
 import 'attendant_dashboard.dart';
 import 'expenses_screen.dart';
@@ -164,7 +164,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
           padding: const EdgeInsets.all(20),
           margin: const EdgeInsets.only(bottom: 12),
           decoration: BoxDecoration(
-              color: NereaColors.primary,
+              color: DukenyiColors.primary,
               borderRadius: BorderRadius.circular(16)),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -233,8 +233,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
             stat('Shop expenses', money(summary.expenses)),
             stat('Net profit', money(summary.netProfit),
                 color: summary.netProfit < 0
-                    ? NereaColors.error
-                    : NereaColors.success),
+                    ? DukenyiColors.error
+                    : DukenyiColors.success),
             stat('Stock purchases', money(summary.restockSpend)),
           ],
         ),
@@ -256,7 +256,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
             Expanded(
                 child: Text(p.name,
                     maxLines: 1, overflow: TextOverflow.ellipsis)),
-            BadgeLabel('${p.quantity} left', color: NereaColors.accent),
+            BadgeLabel('${p.quantity} left', color: DukenyiColors.accent),
           ])),
         if (topSellers.isNotEmpty) ...[
           const SizedBox(height: 20),
@@ -269,7 +269,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
               Expanded(
                   child: Text(t.$1,
                       maxLines: 1, overflow: TextOverflow.ellipsis)),
-              BadgeLabel('${t.$2} sold', color: NereaColors.primary),
+              BadgeLabel('${t.$2} sold', color: DukenyiColors.primary),
               const SizedBox(width: 8),
               Text(money(t.$3),
                   style: const TextStyle(
@@ -330,13 +330,13 @@ class _SummaryScreenState extends State<SummaryScreen> {
       ]);
 
   Widget stat(String title, String value,
-          {Color color = NereaColors.textPrimary}) =>
+          {Color color = DukenyiColors.textPrimary}) =>
       ShopCard(
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(title.toUpperCase(),
             style: const TextStyle(
-                color: NereaColors.textSecondary,
+                color: DukenyiColors.textSecondary,
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.8)),

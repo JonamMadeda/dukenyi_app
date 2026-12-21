@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nerea_shop/models/userrole.dart';
-import 'package:nerea_shop/repositories/seed/demo_shop_seed.dart';
+import 'package:dukenyi/models/userrole.dart';
+import 'package:dukenyi/repositories/seed/demo_shop_seed.dart';
 
 void main() {
   test('demo covers a month with consistent stock and dated transactions', () {

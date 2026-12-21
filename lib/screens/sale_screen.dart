@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/product.dart';
 import '../models/userrole.dart';
 import '../repositories/shop_store.dart';
-import '../theme/nereacolors.dart';
+import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
 
 class SaleScreen extends StatefulWidget {
@@ -41,7 +41,7 @@ class _SaleScreenState extends State<SaleScreen> {
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: NereaColors.background,
+      backgroundColor: DukenyiColors.background,
       builder: (_) => _CheckoutSheet(
         store: widget.store,
         role: widget.role,
@@ -138,7 +138,7 @@ class _SaleScreenState extends State<SaleScreen> {
                 }),
         ),
         Material(
-          color: NereaColors.surface,
+          color: DukenyiColors.surface,
           elevation: 4,
           child: SafeArea(
             top: false,
@@ -154,14 +154,14 @@ class _SaleScreenState extends State<SaleScreen> {
                         Text(
                             '$count ${count == 1 ? 'item' : 'items'} in basket',
                             style: const TextStyle(
-                              color: NereaColors.textSecondary,
+                              color: DukenyiColors.textSecondary,
                               fontSize: 12,
                             )),
                         Text(money(total),
                             style: const TextStyle(
                               fontSize: 23,
                               fontWeight: FontWeight.bold,
-                              color: NereaColors.primary,
+                              color: DukenyiColors.primary,
                             )),
                       ],
                     ),
@@ -197,11 +197,11 @@ class _ProductTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final available = product.quantity - selected;
     return Material(
-      color: selected > 0 ? const Color(0xFFFFF1E2) : NereaColors.surface,
+      color: selected > 0 ? const Color(0xFFFFF1E2) : DukenyiColors.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(
-          color: selected > 0 ? NereaColors.accent : NereaColors.border,
+          color: selected > 0 ? DukenyiColors.accent : DukenyiColors.border,
         ),
       ),
       clipBehavior: Clip.antiAlias,
@@ -225,14 +225,14 @@ class _ProductTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 11,
-                        color: NereaColors.textSecondary,
+                        color: DukenyiColors.textSecondary,
                       ),
                     ),
                   ),
                   if (selected > 0)
                     Text('×$selected',
                         style: const TextStyle(
-                          color: NereaColors.primary,
+                          color: DukenyiColors.primary,
                           fontWeight: FontWeight.bold,
                         )),
                 ],
@@ -255,7 +255,7 @@ class _ProductTile extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          color: NereaColors.primary,
+                          color: DukenyiColors.primary,
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
                         )),
@@ -265,15 +265,15 @@ class _ProductTile extends StatelessWidget {
                     height: 32,
                     decoration: BoxDecoration(
                       color: available > 0
-                          ? NereaColors.primary
-                          : NereaColors.border,
+                          ? DukenyiColors.primary
+                          : DukenyiColors.border,
                       shape: BoxShape.circle,
                     ),
                     child: Icon(Icons.add,
                         size: 20,
                         color: available > 0
                             ? Colors.white
-                            : NereaColors.textSecondary),
+                            : DukenyiColors.textSecondary),
                   ),
                 ],
               ),
@@ -389,7 +389,7 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
                 ),
                 Text('$count ${count == 1 ? 'item' : 'items'}',
                     style: const TextStyle(
-                      color: NereaColors.textSecondary,
+                      color: DukenyiColors.textSecondary,
                     )),
                 const Divider(),
                 Flexible(
@@ -416,7 +416,7 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
                                     Expanded(
                                         child: Text(money(p.sellingPrice * qty),
                                             style: const TextStyle(
-                                              color: NereaColors.primary,
+                                              color: DukenyiColors.primary,
                                               fontWeight: FontWeight.w600,
                                             ))),
                                     IconButton(
@@ -458,7 +458,7 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
                         style: const TextStyle(
                           fontSize: 23,
                           fontWeight: FontWeight.bold,
-                          color: NereaColors.primary,
+                          color: DukenyiColors.primary,
                         )),
                   ],
                 ),
@@ -477,7 +477,7 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Text(error!,
-                        style: const TextStyle(color: NereaColors.error)),
+                        style: const TextStyle(color: DukenyiColors.error)),
                   ),
                 const SizedBox(height: 12),
                 FilledButton(

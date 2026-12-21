@@ -13,7 +13,7 @@ import '../data/shop_snapshot.dart';
 import 'shop_store.dart';
 
 class LocalShopStore extends ChangeNotifier implements ShopStore {
-  static const shopId = 'nerea-001';
+  static const shopId = 'dukenyi-001';
   final List<Product> _products = [];
   final List<Sale> _sales = [];
   final List<Restock> _restocks = [];

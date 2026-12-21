@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-abstract final class NereaColors {
+abstract final class DukenyiColors {
   static const primary = Color(0xFF5C3A21);
   static const primaryDark = Color(0xFF3E2716);
   static const accent = Color(0xFFD97706);

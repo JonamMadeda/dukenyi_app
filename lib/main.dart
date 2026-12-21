@@ -20,8 +20,8 @@ import 'screens/sale_screen.dart';
 import 'screens/sales_history_screen.dart';
 import 'screens/summary_screen.dart';
 import 'screens/attendant_dashboard.dart';
-import 'theme/nereacolors.dart';
-import 'theme/nereatheme.dart';
+import 'theme/dukenyicolors.dart';
+import 'theme/dukenyitheme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -157,7 +157,7 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
           if (snapshot.hasData) {
             final store = snapshot.data!;
             if (!NeonConfig.isConfigured) {
-              return NereaShopApp(
+              return DukenyiApp(
                   store: store, demoData: ShopDataConfig.demo);
             }
             return FutureBuilder<NeonSession?>(
@@ -172,7 +172,7 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
                 final session = _session ?? authSnapshot.data;
                 if (session == null) {
                   return MaterialApp(
-                    theme: NereaTheme.light,
+                    theme: DukenyiTheme.light,
                     home: AuthScreen(
                       api: _neonApi,
                       onAuthenticated: (s) => setState(() => _session = s),
@@ -190,7 +190,7 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
                                 Center(child: CircularProgressIndicator())),
                       );
                     }
-                    return NereaShopApp(
+                    return DukenyiApp(
                       store: store,
                       demoData: ShopDataConfig.demo,
                       initialRole: session.role,
@@ -227,14 +227,14 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
       );
 }
 
-class NereaShopApp extends StatefulWidget {
+class DukenyiApp extends StatefulWidget {
   final ShopStore? store;
   final bool demoData;
   final UserRole initialRole;
   final NeonSession? neonSession;
   final NeonApi? neonApi;
   final VoidCallback? onSignOut;
-  const NereaShopApp({
+  const DukenyiApp({
     super.key,
     this.store,
     this.demoData = false,
@@ -244,10 +244,10 @@ class NereaShopApp extends StatefulWidget {
     this.onSignOut,
   });
   @override
-  State<NereaShopApp> createState() => _NereaShopAppState();
+  State<DukenyiApp> createState() => _DukenyiAppState();
 }
 
-class _NereaShopAppState extends State<NereaShopApp> {
+class _DukenyiAppState extends State<DukenyiApp> {
   late final ShopStore store = widget.store ?? MockShopStore();
   late UserRole role = widget.initialRole;
   int tab = 0;
@@ -279,9 +279,9 @@ class _NereaShopAppState extends State<NereaShopApp> {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Nerea Shop',
+        title: 'Dukenyi',
         debugShowCheckedModeBanner: false,
-        theme: NereaTheme.light,
+        theme: DukenyiTheme.light,
         home: ListenableBuilder(
           listenable: store,
           builder: (context, _) => Scaffold(
@@ -291,7 +291,7 @@ class _NereaShopAppState extends State<NereaShopApp> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Text(
-                    'Nerea Shop',
+                    'Dukenyi',
                     style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
                   ),
                   Text(
@@ -317,7 +317,7 @@ class _NereaShopAppState extends State<NereaShopApp> {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
-                    color: NereaColors.success,
+                    color: DukenyiColors.success,
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: Row(

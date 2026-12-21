@@ -1,6 +1,6 @@
-# Nerea Shop
+# Dukenyi
 
-Nerea Shop is a Flutter shop app. Shop data is stored locally on the device
+Dukenyi is a Flutter shop app. Shop data is stored locally on the device
 or in the browser's IndexedDB. Clearing browser site data or removing the app
 can remove the local records. Cash and M-Pesa are manual payment labels.
 
@@ -28,7 +28,7 @@ flutter run --dart-define=SHOP_DEMO_DATA=false
 The live database starts empty on a new installation. Existing data in
 `nerea_shop.db` is preserved. Demo data lives in `nerea_shop_demo.db`.
 The mode flag selects the local database and seed source. A future backend
-can implement `ShopStore` and be passed to `NereaShopApp`.
+can implement `ShopStore` and be passed to `DukenyiApp`.
 
 ```sh
 flutter analyze

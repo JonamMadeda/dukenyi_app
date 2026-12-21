@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/sale.dart';
 import '../models/userrole.dart';
 import '../repositories/shop_store.dart';
-import '../theme/nereacolors.dart';
+import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
 
 enum SalesPeriod { all, day, week, month, year, custom }
@@ -301,12 +301,12 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     children: [
                       const Text('Sales total',
                           style: TextStyle(
-                            color: NereaColors.textSecondary,
+                            color: DukenyiColors.textSecondary,
                             fontSize: 12,
                           )),
                       Text(money(total),
                           style: const TextStyle(
-                            color: NereaColors.primary,
+                            color: DukenyiColors.primary,
                             fontSize: 24,
                             fontWeight: FontWeight.bold,
                           )),
@@ -354,8 +354,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                                       ? 'Voided'
                                       : sale.paymentMethod.label,
                                   color: sale.voided
-                                      ? NereaColors.error
-                                      : NereaColors.primary,
+                                      ? DukenyiColors.error
+                                      : DukenyiColors.primary,
                                 ),
                               ],
                             ),
@@ -363,7 +363,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                             Text(
                                 '$count ${count == 1 ? 'item' : 'items'} · ${timeLabel(sale.createdAt.toLocal())}',
                                 style: const TextStyle(
-                                    color: NereaColors.textSecondary)),
+                                    color: DukenyiColors.textSecondary)),
                             const SizedBox(height: 6),
                             Row(
                               children: [
@@ -374,7 +374,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                                           fontSize: 18,
                                         ))),
                                 const Icon(Icons.chevron_right,
-                                    color: NereaColors.textSecondary),
+                                    color: DukenyiColors.textSecondary),
                               ],
                             ),
                           ],
@@ -426,12 +426,12 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                 ],
               ),
               Text('Sale ID: ${sale.id}',
-                  style: const TextStyle(color: NereaColors.textSecondary)),
+                  style: const TextStyle(color: DukenyiColors.textSecondary)),
               if (widget.role == UserRole.owner && !sale.voided)
                 TextButton(
                   onPressed: () => Navigator.pop(context, true),
                   child: const Text('Void sale',
-                      style: TextStyle(color: NereaColors.error)),
+                      style: TextStyle(color: DukenyiColors.error)),
                 ),
             ],
           ),

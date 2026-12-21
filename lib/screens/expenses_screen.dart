@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../repositories/shop_store.dart';
-import '../theme/nereacolors.dart';
+import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
 
 class ExpensesSheet extends StatelessWidget {
@@ -91,11 +91,11 @@ class ExpensesSheet extends StatelessWidget {
                                     Text(
                                         '${expense.category} · ${dateLabel(expense.date)}',
                                         style: const TextStyle(
-                                            color: NereaColors.textSecondary)),
+                                            color: DukenyiColors.textSecondary)),
                                     if (expense.voided)
                                       const Text('Voided',
                                           style: TextStyle(
-                                              color: NereaColors.error))
+                                              color: DukenyiColors.error))
                                     else
                                       Align(
                                         alignment: Alignment.centerRight,
@@ -232,7 +232,7 @@ class _ExpenseFormState extends State<_ExpenseForm> {
                 ),
                 if (error != null)
                   Text(error!,
-                      style: const TextStyle(color: NereaColors.error)),
+                      style: const TextStyle(color: DukenyiColors.error)),
                 FilledButton(
                     onPressed: busy ? null : save,
                     child: Text(busy

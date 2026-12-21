@@ -2,7 +2,7 @@ import { attachDatabasePool } from "@neon/functions";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { Pool } from "pg";
 
-// Nerea Shop API on Neon Functions (see neon.ts: functions.api).
+// Dukenyi API on Neon Functions (see neon.ts: functions.api).
 // The Flutter app is offline-first; this Function is the server-side
 // companion that (a) proves Postgres connectivity and (b) stores the
 // latest shop snapshot, authenticated with Neon Auth JWTs.
@@ -173,7 +173,7 @@ export default async function handler(request: Request): Promise<Response> {
 
     if (url.pathname === "/" && request.method === "GET") {
       return jsonResponse(request, {
-        service: "nerea-shop-api",
+        service: "dukenyi-api",
         routes: [
           "GET /health",
           "POST /auth/register-owner",

@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../neon/neon_api.dart';
 import '../neon/neon_session_store.dart';
-import '../theme/nereacolors.dart';
+import '../theme/dukenyicolors.dart';
 
 enum _Identity { owner, attendant }
 
@@ -168,9 +168,9 @@ class _AuthScreenState extends State<AuthScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const Icon(Icons.storefront,
-                      size: 48, color: NereaColors.primary),
+                      size: 48, color: DukenyiColors.primary),
                   const SizedBox(height: 12),
-                  Text('Nerea Shop',
+                  Text('Dukenyi',
                       textAlign: TextAlign.center,
                       style: textTheme.headlineSmall),
                   const SizedBox(height: 4),
@@ -244,7 +244,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     const SizedBox(height: 16),
                     Text(_error!,
                         textAlign: TextAlign.center,
-                        style: TextStyle(color: NereaColors.error)),
+                        style: TextStyle(color: DukenyiColors.error)),
                   ],
                   const SizedBox(height: 20),
                   FilledButton(

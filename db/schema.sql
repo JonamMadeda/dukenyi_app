@@ -1,4 +1,4 @@
--- Nerea Shop snapshot storage on Neon Postgres.
+-- Dukenyi snapshot storage on Neon Postgres.
 -- The Flutter app keeps working offline-first (Sembast locally); this table
 -- holds the latest shop snapshot pushed by an authenticated client through
 -- the Neon Function API. One row per shop.

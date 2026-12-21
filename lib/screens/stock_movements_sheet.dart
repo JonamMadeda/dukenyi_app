@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/stock_movement.dart';
 import '../repositories/shop_store.dart';
-import '../theme/nereacolors.dart';
+import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
 
 class StockMovementsSheet extends StatefulWidget {
@@ -86,8 +86,8 @@ class _StockMovementsSheetState extends State<StockMovementsSheet> {
                                       style: TextStyle(
                                           fontWeight: FontWeight.bold,
                                           color: m.delta > 0
-                                              ? NereaColors.success
-                                              : NereaColors.error)),
+                                              ? DukenyiColors.success
+                                              : DukenyiColors.error)),
                                 );
                               },
                             ),

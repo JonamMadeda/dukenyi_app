@@ -11,7 +11,8 @@ await client.connect();
 try {
   const { rows } = await client.query(
     "select shop_id, updated_by, updated_at, data->>'source' as source " +
-      "from public.shop_snapshots where shop_id = 'nerea-001'",
+      "from public.shop_snapshots where shop_id = " +
+      "(select shop_id from public.app_users where email = 'owner@nerea.shop')",
   );
   console.log("shop_snapshots rows:", JSON.stringify(rows));
 } finally {

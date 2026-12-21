@@ -5,7 +5,7 @@ export default defineConfig({
   auth: true,
   functions: {
     api: {
-      name: "nerea shop api",
+      name: "dukenyi api",
       source: "src/index.ts",
       env: {
         OWNER_ALLOWLIST: { value: process.env.OWNER_ALLOWLIST, required: true },

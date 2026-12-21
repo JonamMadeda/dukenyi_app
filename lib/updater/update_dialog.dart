@@ -85,7 +85,7 @@ Future<void> _installWithProgress(
           }
         }
         return AlertDialog(
-          title: const Text('Updating Nerea Shop'),
+          title: const Text('Updating Dukenyi'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,

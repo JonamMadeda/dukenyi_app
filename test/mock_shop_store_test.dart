@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nerea_shop/models/dailysummary.dart';
-import 'package:nerea_shop/models/userrole.dart';
-import 'package:nerea_shop/repositories/mock/mock_shop_store.dart';
+import 'package:dukenyi/models/dailysummary.dart';
+import 'package:dukenyi/models/userrole.dart';
+import 'package:dukenyi/repositories/mock/mock_shop_store.dart';
 
 void main() {
   late MockShopStore store;

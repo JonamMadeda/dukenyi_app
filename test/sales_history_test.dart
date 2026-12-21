@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:nerea_shop/models/sale.dart';
-import 'package:nerea_shop/repositories/mock/mock_shop_store.dart';
-import 'package:nerea_shop/screens/sales_history_screen.dart';
+import 'package:dukenyi/models/sale.dart';
+import 'package:dukenyi/repositories/mock/mock_shop_store.dart';
+import 'package:dukenyi/screens/sales_history_screen.dart';
 
 void main() {
   testWidgets('history filters dates and opens transaction details',

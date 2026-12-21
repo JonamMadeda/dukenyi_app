@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../repositories/shop_store.dart';
-import '../theme/nereacolors.dart';
+import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
 
 class AttendantDashboard extends StatelessWidget {
@@ -42,7 +42,7 @@ class AttendantDashboard extends StatelessWidget {
           ShopCard(
               child: Row(children: [
             Expanded(child: Text(p.name)),
-            BadgeLabel('${p.quantity} left', color: NereaColors.accent),
+            BadgeLabel('${p.quantity} left', color: DukenyiColors.accent),
           ])),
       ],
     );
@@ -68,7 +68,7 @@ class AttendantStockScreen extends StatelessWidget {
           ShopCard(
               child: Row(children: [
             Expanded(child: Text(p.name)),
-            BadgeLabel('${p.quantity} left', color: NereaColors.accent),
+            BadgeLabel('${p.quantity} left', color: DukenyiColors.accent),
           ])),
       ],
     );

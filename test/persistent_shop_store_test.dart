@@ -1,16 +1,16 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nerea_shop/models/userrole.dart';
-import 'package:nerea_shop/models/dailysummary.dart';
-import 'package:nerea_shop/repositories/persistent_shop_store.dart';
-import 'package:nerea_shop/repositories/seed/sample_products.dart';
-import 'package:nerea_shop/repositories/seed/shop_seed_source.dart';
+import 'package:dukenyi/models/userrole.dart';
+import 'package:dukenyi/models/dailysummary.dart';
+import 'package:dukenyi/repositories/persistent_shop_store.dart';
+import 'package:dukenyi/repositories/seed/sample_products.dart';
+import 'package:dukenyi/repositories/seed/shop_seed_source.dart';
 import 'package:sembast/sembast_io.dart';
 
 void main() {
   test('sales and stock survive reopening the local database', () async {
-    final directory = await Directory.systemTemp.createTemp('nerea_test_');
+    final directory = await Directory.systemTemp.createTemp('dukenyi_test_');
     final path = '${directory.path}/shop.db';
     try {
       final store = await PersistentShopStore.openDatabase(

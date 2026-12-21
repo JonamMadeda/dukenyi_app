@@ -1,7 +1,7 @@
 /// GitHub distribution configuration for in-app updates.
 ///
 /// Supply at build time:
-///   --dart-define=GITHUB_REPO=JonamMadeda/nerea_shop_II
+///   --dart-define=GITHUB_REPO=JonamMadeda/dukenyi_app
 ///
 /// Releases are published on GitHub; the app checks the latest release
 /// and downloads its APK asset when the version is newer. The repository

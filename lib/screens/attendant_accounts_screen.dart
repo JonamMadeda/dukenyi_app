@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../neon/neon_api.dart';
-import '../theme/nereacolors.dart';
+import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
 
 /// Owner-only management of attendant logins for this shop.
@@ -170,7 +170,7 @@ class _AttendantAccountsScreenState extends State<AttendantAccountsScreen> {
           const SizedBox(height: 8),
           Text(_error!,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: NereaColors.error)),
+              style: const TextStyle(color: DukenyiColors.error)),
         ],
         const SizedBox(height: 20),
         Text('Attendants in this shop', style: textTheme.titleMedium),

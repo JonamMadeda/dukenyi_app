@@ -76,7 +76,7 @@ class DemoShopSeedSource extends ShopSeedSource {
                 random.nextInt(60));
         sales.add(Sale(
           id: 'demo-sale-$offset-$index',
-          shopId: 'nerea-001',
+          shopId: 'dukenyi-001',
           createdAt: date,
           paymentMethod:
               random.nextBool() ? PaymentMethod.cash : PaymentMethod.mpesa,

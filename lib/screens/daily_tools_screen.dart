@@ -557,7 +557,7 @@ class _BackupScreenState extends State<BackupScreen> {
     try {
       final file = await FilePicker.saveFile(
           fileName:
-              'nerea-shop-${_date(DateTime.now()).toIso8601String().substring(0, 10)}.json',
+              'dukenyi-${_date(DateTime.now()).toIso8601String().substring(0, 10)}.json',
           bytes: ShopBackup.encode(widget.store.exportSnapshot()),
           mimeType: 'application/json');
       if (mounted && file != null) showMessage(context, 'Backup saved.');

@@ -1,19 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'nereacolors.dart';
+import 'dukenyicolors.dart';
 
-class NereaTheme {
+class DukenyiTheme {
   static ThemeData get light => ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: NereaColors.primary,
-          primary: NereaColors.primary,
-          surface: NereaColors.background,
-          error: NereaColors.error,
+          seedColor: DukenyiColors.primary,
+          primary: DukenyiColors.primary,
+          surface: DukenyiColors.background,
+          error: DukenyiColors.error,
         ),
-        scaffoldBackgroundColor: NereaColors.background,
+        scaffoldBackgroundColor: DukenyiColors.background,
         appBarTheme: const AppBarTheme(
-          backgroundColor: NereaColors.primary,
+          backgroundColor: DukenyiColors.primary,
           foregroundColor: Colors.white,
           titleTextStyle: TextStyle(
             fontFamily: 'Inter',
@@ -31,12 +31,12 @@ class NereaTheme {
         ),
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
-            backgroundColor: NereaColors.primary,
+            backgroundColor: DukenyiColors.primary,
             minimumSize: const Size(48, 48),
           ),
         ),
         floatingActionButtonTheme: const FloatingActionButtonThemeData(
-          backgroundColor: NereaColors.accent,
+          backgroundColor: DukenyiColors.accent,
           foregroundColor: Colors.white,
         ),
         inputDecorationTheme: const InputDecorationTheme(
@@ -47,7 +47,7 @@ class NereaTheme {
         textTheme: const TextTheme(
           headlineSmall: TextStyle(
             fontFamily: 'Inter',
-            color: NereaColors.textPrimary,
+            color: DukenyiColors.textPrimary,
             fontSize: 24,
             height: 1.25,
             fontWeight: FontWeight.w700,
@@ -55,7 +55,7 @@ class NereaTheme {
           ),
           titleLarge: TextStyle(
             fontFamily: 'Inter',
-            color: NereaColors.textPrimary,
+            color: DukenyiColors.textPrimary,
             fontSize: 20,
             height: 1.3,
             fontWeight: FontWeight.w600,
@@ -63,7 +63,7 @@ class NereaTheme {
           ),
           titleMedium: TextStyle(
             fontFamily: 'Inter',
-            color: NereaColors.textPrimary,
+            color: DukenyiColors.textPrimary,
             fontSize: 17,
             height: 1.35,
             fontWeight: FontWeight.w600,
@@ -71,32 +71,32 @@ class NereaTheme {
           ),
           titleSmall: TextStyle(
             fontFamily: 'Inter',
-            color: NereaColors.textPrimary,
+            color: DukenyiColors.textPrimary,
             fontSize: 15,
             height: 1.4,
             fontWeight: FontWeight.w600,
           ),
           bodyLarge: TextStyle(
             fontFamily: 'Inter',
-            color: NereaColors.textPrimary,
+            color: DukenyiColors.textPrimary,
             fontSize: 16,
             height: 1.45,
           ),
           bodyMedium: TextStyle(
             fontFamily: 'Inter',
-            color: NereaColors.textPrimary,
+            color: DukenyiColors.textPrimary,
             fontSize: 14,
             height: 1.45,
           ),
           bodySmall: TextStyle(
             fontFamily: 'Inter',
-            color: NereaColors.textSecondary,
+            color: DukenyiColors.textSecondary,
             fontSize: 13,
             height: 1.4,
           ),
           labelLarge: TextStyle(
             fontFamily: 'Inter',
-            color: NereaColors.textPrimary,
+            color: DukenyiColors.textPrimary,
             fontSize: 14,
             height: 1.3,
             fontWeight: FontWeight.w600,
@@ -104,7 +104,7 @@ class NereaTheme {
           ),
           labelMedium: TextStyle(
             fontFamily: 'Inter',
-            color: NereaColors.textSecondary,
+            color: DukenyiColors.textSecondary,
             fontSize: 12,
             height: 1.35,
             fontWeight: FontWeight.w600,
@@ -112,7 +112,7 @@ class NereaTheme {
           ),
           labelSmall: TextStyle(
             fontFamily: 'Inter',
-            color: NereaColors.textSecondary,
+            color: DukenyiColors.textSecondary,
             fontSize: 11,
             height: 1.35,
             fontWeight: FontWeight.w600,

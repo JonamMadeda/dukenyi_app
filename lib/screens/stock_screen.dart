@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/product.dart';
 import '../models/userrole.dart';
 import '../repositories/shop_store.dart';
-import '../theme/nereacolors.dart';
+import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
 import 'restock_screen.dart';
 import 'stock_movements_sheet.dart';
@@ -33,7 +33,7 @@ class _StockScreenState extends State<StockScreen> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: NereaColors.surface,
+      backgroundColor: DukenyiColors.surface,
       builder: (context) => Padding(
         padding: EdgeInsets.fromLTRB(
           20,
@@ -294,8 +294,8 @@ class _StockScreenState extends State<StockScreen> {
                                   BadgeLabel(
                                     '${p.quantity} in stock',
                                     color: p.isLowStock
-                                        ? NereaColors.accent
-                                        : NereaColors.success,
+                                        ? DukenyiColors.accent
+                                        : DukenyiColors.success,
                                   ),
                                 ],
                               ),
@@ -310,7 +310,7 @@ class _StockScreenState extends State<StockScreen> {
                                 Text(
                                   'Buy  ${money(p.buyingPrice)}',
                                   style: const TextStyle(
-                                    color: NereaColors.textSecondary,
+                                    color: DukenyiColors.textSecondary,
                                   ),
                                 ),
                               Wrap(

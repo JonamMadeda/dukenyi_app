@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../theme/nereacolors.dart';
+import '../theme/dukenyicolors.dart';
 import '../repositories/shop_store.dart';
 
 String money(int amount) =>
@@ -16,8 +16,8 @@ class ShopCard extends StatelessWidget {
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          color: NereaColors.surface,
-          border: Border.all(color: NereaColors.border),
+          color: DukenyiColors.surface,
+          border: Border.all(color: DukenyiColors.border),
           borderRadius: BorderRadius.circular(16),
         ),
         child: child,
@@ -27,7 +27,7 @@ class ShopCard extends StatelessWidget {
 class BadgeLabel extends StatelessWidget {
   final String label;
   final Color color;
-  const BadgeLabel(this.label, {super.key, this.color = NereaColors.primary});
+  const BadgeLabel(this.label, {super.key, this.color = DukenyiColors.primary});
   @override
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),

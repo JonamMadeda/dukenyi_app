@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nerea_shop/updater/app_updater.dart';
+import 'package:dukenyi/updater/app_updater.dart';
 
 void main() {
   group('isNewerVersion', () {
@@ -25,7 +25,7 @@ void main() {
   group('parseLatestRelease', () {
     final payload = <String, dynamic>{
       'tag_name': 'v1.2.0',
-      'html_url': 'https://github.com/JonamMadeda/nerea_shop_II/releases/tag/v1.2.0',
+      'html_url': 'https://github.com/JonamMadeda/dukenyi/releases/tag/v1.2.0',
       'body': 'Bug fixes',
       'assets': [
         {'name': 'source.zip', 'browser_download_url': 'https://example.com/src.zip'},
