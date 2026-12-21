@@ -69,6 +69,10 @@ class _AuthScreenState extends State<AuthScreen> {
       return 'This email is not permitted to create an owner account '
           'during development. Ask the developer to allowlist it.';
     }
+    if (e.message.contains('account_suspended')) {
+      return 'This account has been suspended. Contact your shop owner '
+          'or Dukenyi support.';
+    }
     if (e.message.contains('no_profile')) {
       return 'This account is not linked to a shop yet. '
           'Ask the shop owner to create your attendant account.';

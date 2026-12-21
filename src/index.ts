@@ -33,7 +33,7 @@ function corsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get("origin");
   const headers: Record<string, string> = {
     Vary: "Origin",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type",
   };
   if (!origin || origin === "null") {
@@ -80,6 +80,7 @@ type Profile = {
   displayName: string | null;
   role: string;
   shopId: string;
+  status: string;
   createdBy: string | null;
   createdAt: unknown;
 };
@@ -91,6 +92,7 @@ function profileRow(r: Record<string, unknown>): Profile {
     displayName: (r.display_name as string | null) ?? null,
     role: r.role as string,
     shopId: r.shop_id as string,
+    status: (r.status as string | null) ?? "active",
     createdBy: (r.created_by as string | null) ?? null,
     createdAt: r.created_at,
   };
@@ -98,7 +100,7 @@ function profileRow(r: Record<string, unknown>): Profile {
 
 async function getProfile(userId: string): Promise<Profile | null> {
   const { rows } = await pool.query(
-    "select user_id, email, display_name, role, shop_id, created_by, created_at " +
+    "select user_id, email, display_name, role, shop_id, status, created_by, created_at " +
       "from public.app_users where user_id = $1",
     [userId],
   );
@@ -114,6 +116,9 @@ async function requireProfile(
   const userId = await requireUserId(request);
   const profile = await getProfile(userId);
   if (!profile) throw new HttpError(403, "no_profile");
+  if (profile.status === "suspended") {
+    throw new HttpError(403, "account_suspended");
+  }
   return { userId, profile };
 }
 
@@ -199,6 +204,7 @@ export default async function handler(request: Request): Promise<Response> {
           "POST /admin/users",
           "PATCH /admin/users/:id",
           "DELETE /admin/users/:id",
+          "POST /admin/shop-access",
           "POST /snapshot",
           "GET /snapshot",
         ],
@@ -275,36 +281,27 @@ export default async function handler(request: Request): Promise<Response> {
       }
       const shopsRes = await pool.query(
         "select count(distinct shop_id)::int as n from public.app_users where role = 'owner'");
-      const salesRes = await pool.query(
-        "select count(*)::int as total, " +
-        "coalesce(sum(total), 0)::bigint as revenue, " +
-        "coalesce(sum(total) filter (where created_at >= now() - interval '30 days'), 0)::bigint as revenue30 " +
-        "from public.sales where not voided");
       const recentUsersRes = await pool.query(
-        "select user_id, email, display_name, role, shop_id, created_by, created_at " +
+        "select user_id, email, display_name, role, shop_id, status, created_by, created_at " +
         "from public.app_users order by created_at desc limit 10");
-      const recentSalesRes = await pool.query(
-        "select id, shop_id, created_at, payment_method, total from public.sales " +
-        "order by created_at desc limit 10");
-      const salesRow = salesRes.rows[0] as { total: number; revenue: string; revenue30: string };
+      // Privacy: admins see platform/user counts and the access audit
+      // log only -- never shop sales or revenue figures. Shop data is
+      // available solely through the audited break-glass endpoint.
+      const accessLogRes = await pool.query(
+        "select admin_email, shop_id, reason, accessed_at " +
+        "from public.admin_access_log order by accessed_at desc limit 10");
       return jsonResponse(request, {
         users: {
           total: roleCounts.owner + roleCounts.attendant + roleCounts.admin,
           ...roleCounts,
         },
         shops: (shopsRes.rows[0] as { n: number }).n,
-        sales: {
-          totalTransactions: salesRow.total,
-          revenueAllTime: Number(salesRow.revenue),
-          revenueLast30Days: Number(salesRow.revenue30),
-        },
         recentUsers: (recentUsersRes.rows as Record<string, unknown>[]).map(profileRow),
-        recentSales: (recentSalesRes.rows as Record<string, unknown>[]).map((r) => ({
-          id: r.id,
+        accessLog: (accessLogRes.rows as Record<string, unknown>[]).map((r) => ({
+          adminEmail: r.admin_email,
           shopId: r.shop_id,
-          createdAt: r.created_at,
-          paymentMethod: r.payment_method,
-          total: r.total,
+          reason: r.reason,
+          accessedAt: r.accessed_at,
         })),
       });
     }
@@ -317,11 +314,11 @@ export default async function handler(request: Request): Promise<Response> {
       }
       const { rows } = roleFilter
         ? await pool.query(
-            "select user_id, email, display_name, role, shop_id, created_by, created_at " +
+            "select user_id, email, display_name, role, shop_id, status, created_by, created_at " +
             "from public.app_users where role = $1 order by created_at desc limit 500",
             [roleFilter])
         : await pool.query(
-            "select user_id, email, display_name, role, shop_id, created_by, created_at " +
+            "select user_id, email, display_name, role, shop_id, status, created_by, created_at " +
             "from public.app_users order by created_at desc limit 500");
       return jsonResponse(request, {
         users: (rows as Record<string, unknown>[]).map(profileRow),
@@ -389,6 +386,13 @@ export default async function handler(request: Request): Promise<Response> {
         params.push(body.role);
         sets.push(`role = $${params.length}`);
       }
+      if (body.status !== undefined) {
+        if (body.status !== "active" && body.status !== "suspended") {
+          throw new HttpError(400, "invalid_status");
+        }
+        params.push(body.status);
+        sets.push(`status = $${params.length}`);
+      }
       if (sets.length === 0) throw new HttpError(400, "invalid_body");
       params.push(targetId);
       await pool.query(
@@ -407,6 +411,40 @@ export default async function handler(request: Request): Promise<Response> {
       if (target.role === "admin") throw new HttpError(403, "cannot_modify_admin");
       await pool.query("delete from public.app_users where user_id = $1", [targetId]);
       return jsonResponse(request, { ok: true, deletedUserId: targetId });
+    }
+
+    if (url.pathname === "/admin/shop-access" && request.method === "POST") {
+      // Break-glass: admins get shop snapshot data only through this
+      // audited endpoint (reason required, logged before the fetch).
+      const { userId: adminId, profile: admin } = await requireAdmin(request);
+      const body = await parseJson(request);
+      const shopId = typeof body.shopId === "string" ? body.shopId : "";
+      const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+      if (!shopId) throw new HttpError(400, "shop_required");
+      if (reason.length < 10) throw new HttpError(400, "reason_required");
+      const ownerCheck = await pool.query(
+        "select user_id from public.app_users where shop_id = $1 and role = 'owner' limit 1",
+        [shopId]);
+      if (ownerCheck.rows.length === 0) {
+        throw new HttpError(400, "shop_not_found");
+      }
+      await pool.query(
+        "insert into public.admin_access_log (admin_user_id, admin_email, shop_id, reason) " +
+          "values ($1, $2, $3, $4)",
+        [adminId, admin.email, shopId, reason]);
+      const { rows } = await pool.query(
+        "select data, updated_at, updated_by from public.shop_snapshots where shop_id = $1",
+        [shopId]);
+      if (rows.length === 0) {
+        throw new HttpError(404, "snapshot_not_found");
+      }
+      const row = rows[0] as Record<string, unknown>;
+      return jsonResponse(request, {
+        shopId,
+        updatedAt: row.updated_at,
+        updatedBy: row.updated_by,
+        data: row.data,
+      });
     }
 
     if (url.pathname === "/attendants" && request.method === "POST") {
@@ -435,7 +473,7 @@ export default async function handler(request: Request): Promise<Response> {
       const { profile } = await requireProfile(request);
       if (profile.role !== "owner") throw new HttpError(403, "owner_only");
       const { rows } = await pool.query(
-        "select user_id, email, display_name, role, shop_id, created_by, created_at " +
+        "select user_id, email, display_name, role, shop_id, status, created_by, created_at " +
           "from public.app_users where shop_id = $1 and role = 'attendant' order by created_at",
         [profile.shopId],
       );

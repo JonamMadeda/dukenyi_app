@@ -19,8 +19,26 @@ create table if not exists public.app_users (
   display_name text,
   role text not null check (role in ('owner', 'attendant', 'admin')),
   shop_id text not null,
+  status text not null default 'active' check (status in ('active', 'suspended')),
   created_by text,
   created_at timestamptz not null default now()
+);
+
+-- Suspended users keep their row but requireProfile() rejects them
+-- (403 account_suspended) on every endpoint until reactivated.
+alter table public.app_users
+  add column if not exists status text not null default 'active'
+  check (status in ('active', 'suspended'));
+
+-- Break-glass audit trail: every admin access to a shop's snapshot
+-- data (POST /admin/shop-access) is recorded here with the reason.
+create table if not exists public.admin_access_log (
+  id bigserial primary key,
+  admin_user_id text not null,
+  admin_email text not null,
+  shop_id text not null,
+  reason text not null,
+  accessed_at timestamptz not null default now()
 );
 
 -- Keep the role check current on databases created before 'admin' existed.

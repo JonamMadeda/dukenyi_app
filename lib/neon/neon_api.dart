@@ -287,12 +287,14 @@ class NeonApi {
     return _ok(response);
   }
 
-  /// Updates a user's display name and/or role (owner/attendant).
+  /// Updates a user's display name, role (owner/attendant) and/or
+  /// status ('active'/'suspended').
   Future<Map<String, dynamic>> adminUpdateUser(
     String token,
     String userId, {
     String? displayName,
     String? role,
+    String? status,
   }) async {
     final response = await _send((client) => client.patch(
           _apiUri('/admin/users/$userId'),
@@ -300,7 +302,21 @@ class NeonApi {
           body: jsonEncode({
             if (displayName != null) 'displayName': displayName,
             if (role != null) 'role': role,
+            if (status != null) 'status': status,
           }),
+        ));
+    return _ok(response);
+  }
+
+  /// Break-glass: fetches a shop's snapshot data for support purposes.
+  /// Requires a reason (min. 10 chars); every access is audit-logged
+  /// server-side before the data is returned.
+  Future<Map<String, dynamic>> adminAccessShop(
+      String token, String shopId, String reason) async {
+    final response = await _send((client) => client.post(
+          _apiUri('/admin/shop-access'),
+          headers: _headers(json: true, bearer: token),
+          body: jsonEncode({'shopId': shopId, 'reason': reason}),
         ));
     return _ok(response);
   }
