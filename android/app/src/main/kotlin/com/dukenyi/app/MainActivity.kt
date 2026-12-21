@@ -1,4 +1,4 @@
-package com.example.nerea_shop
+package com.dukenyi.app
 
 import io.flutter.embedding.android.FlutterActivity
 

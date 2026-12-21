@@ -26,7 +26,7 @@ flutter run --dart-define=SHOP_DEMO_DATA=false
 ```
 
 The live database starts empty on a new installation. Existing data in
-`nerea_shop.db` is preserved. Demo data lives in `nerea_shop_demo.db`.
+`dukenyi.db` is preserved. Demo data lives in `dukenyi_demo.db`.
 The mode flag selects the local database and seed source. A future backend
 can implement `ShopStore` and be passed to `DukenyiApp`.
 

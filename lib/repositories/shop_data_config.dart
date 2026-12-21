@@ -6,7 +6,7 @@ import 'seed/shop_seed_source.dart';
 abstract final class ShopDataConfig {
   static const demo =
       bool.fromEnvironment('SHOP_DEMO_DATA', defaultValue: true);
-  static const databaseName = demo ? 'nerea_shop_demo.db' : 'nerea_shop.db';
+  static const databaseName = demo ? 'dukenyi_demo.db' : 'dukenyi.db';
   static ShopSeedSource get seedSource =>
       demo ? const DemoShopSeedSource() : const EmptyShopSeedSource();
 }

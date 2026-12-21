@@ -227,7 +227,7 @@ try {
   await client.query(schema);
 
   const ownerRes = await client.query(
-    "select user_id, shop_id from public.app_users where email = 'owner@nerea.shop'");
+    "select user_id, shop_id from public.app_users where email = 'owner@dukenyi.shop'");
   if (ownerRes.rows.length === 0) throw new Error("dev owner app_users row not found -- seed accounts first");
   const owner = ownerRes.rows[0];
 
