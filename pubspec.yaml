@@ -1,7 +1,7 @@
 name: dukenyi
 description: Offline in-memory shop management prototype.
 publish_to: none
-version: 2.3.0+6
+version: 2.3.1+7
 environment:
   sdk: '>=3.4.0 <4.0.0'
 dependencies:
@@ -20,6 +20,19 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  flutter_launcher_icons: ^0.14.4
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon/dukenyi_icon.png"
+  adaptive_icon_background: "#5C3A21"
+  adaptive_icon_foreground: "assets/icon/dukenyi_icon_foreground.png"
+  min_sdk_android: 21
+  web:
+    generate: true
+    background_color: "#5C3A21"
+    theme_color: "#5C3A21"
+
 flutter:
   uses-material-design: true
   fonts:
