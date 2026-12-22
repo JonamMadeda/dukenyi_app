@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:ota_update/ota_update.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../widgets/common.dart';
 import 'app_updater.dart';
@@ -50,74 +52,122 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo info) async {
 }
 
 Future<void> _installWithProgress(BuildContext context, UpdateInfo info) async {
-  final stream = AppUpdater().downloadAndInstall(info);
-  await showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (dialogContext) => StreamBuilder<OtaEvent>(
-      stream: stream,
-      builder: (context, snapshot) {
-        String statusText = 'Downloading update…';
-        double? progress;
-        String? errorText;
-        var finished = false;
-        final event = snapshot.data;
-        if (snapshot.hasError) {
-          errorText = 'Update failed: ${snapshot.error}';
-        } else if (event != null) {
-          switch (event.status) {
-            case OtaStatus.DOWNLOADING:
-              final percent = int.tryParse(event.value ?? '');
-              progress = percent == null ? null : percent / 100;
-              statusText = percent == null
-                  ? 'Downloading update…'
-                  : 'Downloading… $percent%';
-            case OtaStatus.INSTALLING:
-              progress = 1;
-              statusText = 'Opening installer…';
-            case OtaStatus.INSTALLATION_DONE:
-              progress = 1;
-              finished = true;
-              statusText = 'Update installed.';
-            default:
-              errorText =
-                  event.value ?? 'Update failed (${event.status.name}).';
-              if (event.status == OtaStatus.INSTALLATION_ERROR) {
+  while (true) {
+    if (!context.mounted) return;
+    final action = await showDialog<_UpdateInstallAction>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StreamBuilder<OtaEvent>(
+        stream: AppUpdater().downloadAndInstall(info),
+        builder: (context, snapshot) {
+          String statusText = 'Downloading update…';
+          double? progress;
+          String? errorText;
+          var finished = false;
+          var canRetry = snapshot.hasError;
+          final event = snapshot.data;
+          if (snapshot.hasError) {
+            errorText = 'Update failed: ${snapshot.error}';
+          } else if (event != null) {
+            switch (event.status) {
+              case OtaStatus.DOWNLOADING:
+                final percent = int.tryParse(event.value ?? '');
+                progress = percent == null ? null : percent / 100;
+                statusText = percent == null
+                    ? 'Downloading update…'
+                    : 'Downloading… $percent%';
+              case OtaStatus.INSTALLING:
+                progress = 1;
+                statusText = 'Opening installer…';
+              case OtaStatus.INSTALLATION_DONE:
+                progress = 1;
+                finished = true;
+                statusText = 'Update installed.';
+              case OtaStatus.DOWNLOAD_ERROR:
+                canRetry = true;
+                errorText = 'Could not download the update: '
+                    '${event.value ?? 'check your connection and try again.'}';
+              case OtaStatus.INSTALLATION_ERROR:
+                errorText = 'Android could not install the update: '
+                    '${event.value ?? 'check install permission and storage.'}';
+              case OtaStatus.PERMISSION_NOT_GRANTED_ERROR:
+                errorText = 'The update needs permission to install apps. '
+                    'Allow Dukenyi to install apps in Android settings, '
+                    'then try again.';
+              case OtaStatus.CHECKSUM_ERROR:
+                errorText = 'The downloaded update failed its integrity '
+                    'check. Please download it again.';
+              default:
                 errorText =
-                    '$errorText\n\nIf Android reports a signature conflict, '
-                    'uninstall the old app, then download the latest APK '
-                    'from ${UpdaterConfig.landingUrl} and install it fresh.';
-              }
+                    event.value ?? 'Update failed (${event.status.name}).';
+            }
           }
-        }
-        return AlertDialog(
-          title: const Text('Updating Dukenyi'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (errorText == null) ...[
-                LinearProgressIndicator(value: progress),
-                const SizedBox(height: 12),
-                Text(statusText),
-              ] else
-                Text(errorText,
-                    style:
-                        TextStyle(color: Theme.of(context).colorScheme.error)),
+          return AlertDialog(
+            title: const Text('Updating Dukenyi'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (errorText == null) ...[
+                  LinearProgressIndicator(value: progress),
+                  const SizedBox(height: 12),
+                  Text(statusText),
+                ] else
+                  Text(errorText,
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.error)),
+              ],
+            ),
+            actions: [
+              if (canRetry)
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext)
+                      .pop(_UpdateInstallAction.retry),
+                  child: const Text('Retry download'),
+                ),
+              if (errorText != null)
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext)
+                      .pop(_UpdateInstallAction.openRelease),
+                  child: const Text('Open GitHub release'),
+                ),
+              if (errorText != null || finished)
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext)
+                      .pop(_UpdateInstallAction.close),
+                  child: const Text('Close'),
+                ),
             ],
-          ),
-          actions: [
-            if (errorText != null || finished)
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('Close'),
-              ),
-          ],
+          );
+        },
+      ),
+    );
+
+    if (action == _UpdateInstallAction.retry) continue;
+    if (action == _UpdateInstallAction.openRelease && context.mounted) {
+      final releaseUrl =
+          info.releaseUrl.isEmpty ? UpdaterConfig.landingUrl : info.releaseUrl;
+      var opened = false;
+      try {
+        opened = await launchUrl(
+          Uri.parse(releaseUrl),
+          mode: LaunchMode.externalApplication,
         );
-      },
-    ),
-  );
+      } on PlatformException {
+        opened = false;
+      }
+      if (!opened && context.mounted) {
+        showMessage(
+            context,
+            'Could not open the release page. Visit '
+            '${UpdaterConfig.landingUrl} to download the update.');
+      }
+    }
+    return;
+  }
 }
+
+enum _UpdateInstallAction { retry, openRelease, close }
 
 /// Manual "Check for updates" flow (Shop tools): checks GitHub Releases
 /// and either offers the update or reports the app is current.

@@ -1,5 +1,6 @@
 import 'dart:async' show Timer, unawaited;
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
 
 import 'models/userrole.dart';
@@ -158,7 +159,37 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
           if (snapshot.hasData) {
             final store = snapshot.data!;
             if (!NeonConfig.isConfigured) {
-              return DukenyiApp(store: store, demoData: ShopDataConfig.demo);
+              if (!kReleaseMode) {
+                return DukenyiApp(store: store, demoData: ShopDataConfig.demo);
+              }
+              return MaterialApp(
+                theme: DukenyiTheme.light,
+                home: Scaffold(
+                  body: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.lock_outline, size: 48),
+                          const SizedBox(height: 16),
+                          Text(
+                            'Sign-in is unavailable',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'This release is not connected to Dukenyi '
+                            'sign-in. Install the latest official app or '
+                            'contact support. Shop data is unavailable.',
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
             }
             return FutureBuilder<NeonSession?>(
               future: _restoreFuture,

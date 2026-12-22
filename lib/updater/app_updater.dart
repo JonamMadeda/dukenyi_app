@@ -14,12 +14,14 @@ class UpdateInfo {
   final String assetName;
   final String? notes;
   final String releaseUrl;
+  final String? sha256Checksum;
   const UpdateInfo({
     required this.version,
     required this.downloadUrl,
     required this.assetName,
     this.notes,
     required this.releaseUrl,
+    this.sha256Checksum,
   });
 }
 
@@ -133,12 +135,17 @@ UpdateInfo? parseLatestRelease(Map<String, dynamic> json, {String? deviceAbi}) {
   chosen ??= apkAssets.first;
   final url = chosen['browser_download_url'] as String?;
   if (url == null || url.isEmpty) return null;
+  final digest = chosen['digest'] as String?;
   return UpdateInfo(
     version: tag.replaceFirst(RegExp(r'^v'), ''),
     downloadUrl: url,
     assetName: nameOf(chosen),
     notes: json['body'] as String?,
     releaseUrl: json['html_url'] as String? ?? '',
+    sha256Checksum:
+        digest != null && RegExp(r'^sha256:[0-9a-fA-F]{64}$').hasMatch(digest)
+            ? digest.substring('sha256:'.length)
+            : null,
   );
 }
 
@@ -225,7 +232,12 @@ class AppUpdater {
   Stream<OtaEvent> downloadAndInstall(UpdateInfo info) {
     return OtaUpdate().execute(
       info.downloadUrl,
+      headers: const {
+        'Accept': 'application/vnd.android.package-archive',
+        'User-Agent': 'Dukenyi-Updater',
+      },
       destinationFilename: info.assetName,
+      sha256checksum: info.sha256Checksum,
     );
   }
 }

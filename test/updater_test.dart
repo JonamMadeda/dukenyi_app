@@ -51,7 +51,9 @@ void main() {
         },
         {
           'name': 'app-release.apk',
-          'browser_download_url': 'https://example.com/app-release.apk'
+          'browser_download_url': 'https://example.com/app-release.apk',
+          'digest':
+              'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
         },
       ],
     };
@@ -63,6 +65,10 @@ void main() {
       expect(info.assetName, 'app-release.apk');
       expect(info.downloadUrl, endsWith('app-release.apk'));
       expect(info.notes, 'Bug fixes');
+      expect(
+        info.sha256Checksum,
+        '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      );
     });
 
     test('returns null without an apk asset', () {
