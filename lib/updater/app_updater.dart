@@ -23,8 +23,40 @@ class UpdateInfo {
   });
 }
 
+String formatReleaseNotes(String? notes) {
+  var text = (notes ?? '').trim();
+  if (text.isEmpty) return '';
+
+  text = text
+      .replaceAll(RegExp(r'<!--[\s\S]*?-->'), '')
+      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+      .replaceAll(RegExp(r'<[^>]+>'), '');
+
+  return text
+      .split('\n')
+      .map((rawLine) {
+        var line = rawLine.trim();
+        if (line.isEmpty || RegExp(r'^[-*_]{3,}$').hasMatch(line)) {
+          return '';
+        }
+        line = line.replaceFirst(RegExp(r'^#{1,6}\s+'), '');
+        line = line.replaceAllMapped(
+          RegExp(r'!\[([^\]]*)\]\([^)]+\)'),
+          (match) => match.group(1) ?? '',
+        );
+        line = line.replaceAllMapped(
+          RegExp(r'\[([^\]]+)\]\([^)]+\)'),
+          (match) => match.group(1) ?? '',
+        );
+        line = line.replaceFirst(RegExp(r'^[-*+]\s+'), '• ');
+        return line.replaceAll(RegExp(r'[*_`~]'), '');
+      })
+      .join('\n')
+      .trim();
+}
+
 /// Outcome of a detailed update check (manual flows show the reason,
-/// the silent startup check only acts on [update]).
+/// automatic checks only act on [update]).
 class UpdateCheckResult {
   final UpdateInfo? update;
   final String? error;
@@ -65,8 +97,7 @@ const _abiMarkers = ['arm64-v8a', 'armeabi-v7a', 'x86_64'];
 /// 3. an APK matching [deviceAbi] when given,
 /// 4. the first APK asset.
 /// Returns null when the payload has no usable APK.
-UpdateInfo? parseLatestRelease(Map<String, dynamic> json,
-    {String? deviceAbi}) {
+UpdateInfo? parseLatestRelease(Map<String, dynamic> json, {String? deviceAbi}) {
   final tag = json['tag_name'] as String?;
   if (tag == null || tag.isEmpty) return null;
   final assets = json['assets'];
@@ -146,15 +177,13 @@ class AppUpdater {
     for (var attempt = 0; attempt < 2; attempt++) {
       final client = http.Client();
       try {
-        final response = await client
-            .get(
-              Uri.parse(UpdaterConfig.latestReleaseUrl),
-              headers: const {
-                'Accept': 'application/vnd.github+json',
-                'User-Agent': 'Dukenyi-Updater',
-              },
-            )
-            .timeout(const Duration(seconds: 20));
+        final response = await client.get(
+          Uri.parse(UpdaterConfig.latestReleaseUrl),
+          headers: const {
+            'Accept': 'application/vnd.github+json',
+            'User-Agent': 'Dukenyi-Updater',
+          },
+        ).timeout(const Duration(seconds: 20));
         if (response.statusCode == 403 || response.statusCode == 429) {
           if (attempt == 0) {
             await Future.delayed(const Duration(seconds: 2));
@@ -169,15 +198,13 @@ class AppUpdater {
         if (decoded is! Map<String, dynamic>) {
           return const UpdateCheckResult(error: 'bad_response');
         }
-        final info =
-            parseLatestRelease(decoded, deviceAbi: deviceAbi);
+        final info = parseLatestRelease(decoded, deviceAbi: deviceAbi);
         if (info == null) {
           return const UpdateCheckResult(error: 'no_apk_asset');
         }
         final package = await PackageInfo.fromPlatform();
         return UpdateCheckResult(
-          update:
-              isNewerVersion(info.version, package.version) ? info : null,
+          update: isNewerVersion(info.version, package.version) ? info : null,
         );
       } catch (_) {
         if (attempt == 0) {

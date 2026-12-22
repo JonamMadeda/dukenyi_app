@@ -1,6 +1,6 @@
 /// GitHub distribution configuration for in-app updates.
 ///
-/// Supply at build time:
+/// Override at build time when building a fork:
 ///   --dart-define=GITHUB_REPO=JonamMadeda/dukenyi_app
 ///
 /// Releases are published on GitHub; the app checks the latest release
@@ -9,7 +9,10 @@
 class UpdaterConfig {
   const UpdaterConfig._();
 
-  static const githubRepo = String.fromEnvironment('GITHUB_REPO');
+  static const githubRepo = String.fromEnvironment(
+    'GITHUB_REPO',
+    defaultValue: 'JonamMadeda/dukenyi_app',
+  );
 
   static bool get isConfigured => githubRepo.isNotEmpty;
 

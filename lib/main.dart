@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Timer, unawaited;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -313,6 +313,7 @@ class DukenyiApp extends StatefulWidget {
 }
 
 class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   late final ShopStore store = widget.store ?? MockShopStore();
   late UserRole role = widget.initialRole;
   int tab = 0;
@@ -320,12 +321,27 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
   List<int> get visibleTabs =>
       role == UserRole.owner ? const [0, 1, 2, 3] : const [0, 1, 3];
   bool _updatePrompted = false;
+  bool _checkingForUpdate = false;
+  Timer? _updateCheckTimer;
+
+  static const _automaticUpdateCheckInterval = Duration(hours: 6);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _maybePromptUpdate();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_maybePromptUpdate());
+      if (const AppUpdater().isAndroid && UpdaterConfig.isConfigured) {
+        _updateCheckTimer = Timer.periodic(_automaticUpdateCheckInterval, (_) {
+          if (WidgetsBinding.instance.lifecycleState ==
+              AppLifecycleState.resumed) {
+            unawaited(_maybePromptUpdate());
+          }
+        });
+      }
+    });
   }
 
   @override
@@ -343,23 +359,34 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
     }
   }
 
-  /// Silent GitHub release check on Android: offer the update dialog
-  /// when a newer APK is published. Runs on start and again whenever
-  /// the app resumes (at most one prompt per app session).
+  /// Silent Android release check on start, resume, and periodically
+  /// while the app stays open (at most one prompt per app session).
   Future<void> _maybePromptUpdate() async {
-    if (_updatePrompted) return;
+    if (_updatePrompted || _checkingForUpdate) return;
     if (!const AppUpdater().isAndroid || !UpdaterConfig.isConfigured) {
       return;
     }
-    final info = await const AppUpdater().checkForUpdate();
-    if (!mounted || info == null) return;
-    _updatePrompted = true;
-    await showUpdateDialog(context, info);
+    _checkingForUpdate = true;
+    try {
+      final info = await const AppUpdater().checkForUpdate();
+      final navigatorContext = _navigatorKey.currentState?.overlay?.context;
+      if (!mounted ||
+          info == null ||
+          navigatorContext == null ||
+          !navigatorContext.mounted) {
+        return;
+      }
+      _updatePrompted = true;
+      await showUpdateDialog(navigatorContext, info);
+    } finally {
+      _checkingForUpdate = false;
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _updateCheckTimer?.cancel();
     // Only dispose a store this widget created. An externally supplied
     // store (from ShopBootstrap) outlives sign-out/sign-in cycles and
     // must stay usable for the next signed-in user.
@@ -369,6 +396,7 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
+        navigatorKey: _navigatorKey,
         title: 'Dukenyi',
         debugShowCheckedModeBanner: false,
         theme: DukenyiTheme.light,

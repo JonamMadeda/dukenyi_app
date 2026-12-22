@@ -2,6 +2,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:dukenyi/updater/app_updater.dart';
 
 void main() {
+  group('formatReleaseNotes', () {
+    test('converts common Markdown into readable plain text', () {
+      expect(
+        formatReleaseNotes(
+          '## **What is new**\n\n- Fixed *stock* counts\n- '
+          '[Read more](https://example.com)\n`v2.3.5`',
+        ),
+        'What is new\n\n• Fixed stock counts\n• Read more\nv2.3.5',
+      );
+    });
+
+    test('handles empty notes and HTML line breaks', () {
+      expect(formatReleaseNotes(null), '');
+      expect(formatReleaseNotes('First<br>Second'), 'First\nSecond');
+    });
+  });
+
   group('isNewerVersion', () {
     test('detects newer patch/minor/major', () {
       expect(isNewerVersion('1.0.1', '1.0.0'), isTrue);
@@ -28,7 +45,10 @@ void main() {
       'html_url': 'https://github.com/JonamMadeda/dukenyi/releases/tag/v1.2.0',
       'body': 'Bug fixes',
       'assets': [
-        {'name': 'source.zip', 'browser_download_url': 'https://example.com/src.zip'},
+        {
+          'name': 'source.zip',
+          'browser_download_url': 'https://example.com/src.zip'
+        },
         {
           'name': 'app-release.apk',
           'browser_download_url': 'https://example.com/app-release.apk'
@@ -90,8 +110,7 @@ void main() {
           },
         ],
       };
-      final info =
-          parseLatestRelease(splitsOnly, deviceAbi: 'armeabi-v7a');
+      final info = parseLatestRelease(splitsOnly, deviceAbi: 'armeabi-v7a');
       expect(info!.assetName, contains('armeabi'));
     });
   });

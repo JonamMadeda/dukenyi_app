@@ -6,7 +6,7 @@ import 'app_updater.dart';
 import 'updater_config.dart';
 
 String _trimNotes(String? notes) {
-  final text = (notes ?? '').trim();
+  final text = formatReleaseNotes(notes);
   if (text.isEmpty) return '';
   return text.length > 600 ? '${text.substring(0, 600)}…' : text;
 }
@@ -49,8 +49,7 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo info) async {
   await _installWithProgress(context, info);
 }
 
-Future<void> _installWithProgress(
-    BuildContext context, UpdateInfo info) async {
+Future<void> _installWithProgress(BuildContext context, UpdateInfo info) async {
   final stream = AppUpdater().downloadAndInstall(info);
   await showDialog<void>(
     context: context,
@@ -81,7 +80,8 @@ Future<void> _installWithProgress(
               finished = true;
               statusText = 'Update installed.';
             default:
-              errorText = event.value ?? 'Update failed (${event.status.name}).';
+              errorText =
+                  event.value ?? 'Update failed (${event.status.name}).';
               if (event.status == OtaStatus.INSTALLATION_ERROR) {
                 errorText =
                     '$errorText\n\nIf Android reports a signature conflict, '
@@ -102,8 +102,8 @@ Future<void> _installWithProgress(
                 Text(statusText),
               ] else
                 Text(errorText,
-                    style: TextStyle(
-                        color: Theme.of(context).colorScheme.error)),
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error)),
             ],
           ),
           actions: [
