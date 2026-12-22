@@ -7,12 +7,14 @@ import 'models/userrole.dart';
 import 'neon/neon_api.dart';
 import 'neon/neon_config.dart';
 import 'neon/neon_session_store.dart';
+import 'screens/account_screen.dart';
 import 'screens/admin_dashboard_screen.dart';
 import 'screens/auth_screen.dart';
 import 'repositories/mock/mock_shop_store.dart';
 import 'repositories/persistent_shop_store.dart';
 import 'repositories/shop_store.dart';
 import 'repositories/shop_data_config.dart';
+import 'sync/shop_sync_service.dart';
 import 'screens/stock_screen.dart';
 import 'updater/app_updater.dart';
 import 'updater/update_dialog.dart';
@@ -41,6 +43,34 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
   late Future<NeonSession?> _restoreFuture;
   Future<bool>? _syncFuture;
   String? _syncKey;
+  ShopSyncService? _syncService;
+  String? _syncServiceKey;
+
+  /// The live-data cloud sync service for [session] (one per shop+user).
+  /// Created once per sign-in; it attaches to the store, debounces pushes
+  /// after local changes, and starts an initial pull/merge in the
+  /// background so the app stays usable offline.
+  ShopSyncService _serviceFor(NeonSession session, PersistentShopStore store) {
+    final key = '${session.shopId}:${session.userId}';
+    if (_syncServiceKey != key) {
+      _syncService?.dispose();
+      _syncService = ShopSyncService(
+        api: _neonApi,
+        session: session,
+        store: store,
+        onBeforeReplace: (reason) => store.createLocalBackup(reason: reason),
+      );
+      _syncServiceKey = key;
+      unawaited(_syncService!.syncNow());
+    }
+    return _syncService!;
+  }
+
+  @override
+  void dispose() {
+    _syncService?.dispose();
+    super.dispose();
+  }
 
   /// Pulls the shop snapshot stored in Neon (Function + Postgres) into the
   /// local store. Only runs for the disposable demo database, or when the
@@ -132,6 +162,9 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
       _restoreFuture = Future.value(null);
       _syncFuture = null;
       _syncKey = null;
+      _syncService?.dispose();
+      _syncService = null;
+      _syncServiceKey = null;
     });
   }
 
@@ -149,6 +182,7 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
     }
     return store;
   }
+
   late Future<PersistentShopStore> loading = openStore();
 
   @override
@@ -158,8 +192,7 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
           if (snapshot.hasData) {
             final store = snapshot.data!;
             if (!NeonConfig.isConfigured) {
-              return DukenyiApp(
-                  store: store, demoData: ShopDataConfig.demo);
+              return DukenyiApp(store: store, demoData: ShopDataConfig.demo);
             }
             return FutureBuilder<NeonSession?>(
               future: _restoreFuture,
@@ -190,15 +223,28 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
                     ),
                   );
                 }
+                // Demo mode keeps its simulated cloud pull. Live mode uses
+                // the offline-first sync service: only a fresh/empty local
+                // shop waits (briefly) for its first cloud pull; otherwise
+                // sync runs in the background and never blocks the POS.
+                final syncService =
+                    ShopDataConfig.demo ? null : _serviceFor(session, store);
+                final needsInitialPull = syncService != null &&
+                    store.products.isEmpty &&
+                    store.sales.isEmpty;
                 return FutureBuilder<bool>(
-                  future: _syncCloudSnapshot(store, session),
+                  future: ShopDataConfig.demo
+                      ? _syncCloudSnapshot(store, session)
+                      : (needsInitialPull
+                          ? syncService.syncNow().then((_) => true).timeout(
+                              const Duration(seconds: 15),
+                              onTimeout: () => false)
+                          : Future.value(true)),
                   builder: (context, syncSnapshot) {
-                    if (syncSnapshot.connectionState !=
-                        ConnectionState.done) {
+                    if (syncSnapshot.connectionState != ConnectionState.done) {
                       return const MaterialApp(
                         home: Scaffold(
-                            body:
-                                Center(child: CircularProgressIndicator())),
+                            body: Center(child: CircularProgressIndicator())),
                       );
                     }
                     return DukenyiApp(
@@ -207,6 +253,7 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
                       initialRole: session.role,
                       neonSession: session,
                       neonApi: _neonApi,
+                      syncService: syncService,
                       onSignOut: _signOut,
                     );
                   },
@@ -244,6 +291,7 @@ class DukenyiApp extends StatefulWidget {
   final UserRole initialRole;
   final NeonSession? neonSession;
   final NeonApi? neonApi;
+  final ShopSyncService? syncService;
   final VoidCallback? onSignOut;
   const DukenyiApp({
     super.key,
@@ -252,14 +300,14 @@ class DukenyiApp extends StatefulWidget {
     this.initialRole = UserRole.owner,
     this.neonSession,
     this.neonApi,
+    this.syncService,
     this.onSignOut,
   });
   @override
   State<DukenyiApp> createState() => _DukenyiAppState();
 }
 
-class _DukenyiAppState extends State<DukenyiApp>
-    with WidgetsBindingObserver {
+class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
   late final ShopStore store = widget.store ?? MockShopStore();
   late UserRole role = widget.initialRole;
   int tab = 0;
@@ -277,7 +325,17 @@ class _DukenyiAppState extends State<DukenyiApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _maybePromptUpdate();
+    if (state == AppLifecycleState.resumed) {
+      _maybePromptUpdate();
+      unawaited(widget.syncService?.syncNow());
+    }
+    if (state == AppLifecycleState.paused) {
+      // Push pending changes promptly when the shop closes the app.
+      unawaited(store.flush().then((_) {
+        widget.syncService
+            ?.schedulePush(delay: Duration.zero, forceSnapshot: true);
+      }));
+    }
   }
 
   /// Silent GitHub release check on Android: offer the update dialog
@@ -334,12 +392,6 @@ class _DukenyiAppState extends State<DukenyiApp>
                 ],
               ),
               actions: [
-                if (widget.onSignOut != null)
-                  IconButton(
-                    tooltip: 'Sign out',
-                    icon: const Icon(Icons.logout),
-                    onPressed: widget.onSignOut,
-                  ),
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -375,8 +427,8 @@ class _DukenyiAppState extends State<DukenyiApp>
                       tab = 0;
                     }),
                     itemBuilder: (_) => [
-                      for (final r in UserRole.values
-                          .where((r) => r != UserRole.admin))
+                      for (final r
+                          in UserRole.values.where((r) => r != UserRole.admin))
                         PopupMenuItem(
                           value: r,
                           child:
@@ -384,6 +436,24 @@ class _DukenyiAppState extends State<DukenyiApp>
                         ),
                     ],
                   ),
+                IconButton(
+                  tooltip: 'Account',
+                  icon: const Icon(Icons.account_circle_outlined),
+                  onPressed: () =>
+                      Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => AccountScreen(
+                      session: widget.neonSession,
+                      role: role,
+                      demoData: widget.demoData,
+                      store: store,
+                      neonApi: widget.neonApi,
+                      syncService: widget.syncService,
+                      showAttendantTools:
+                          widget.neonSession?.role == UserRole.owner,
+                      onSignOut: widget.onSignOut,
+                    ),
+                  )),
+                ),
               ],
             ),
             body: IndexedStack(
@@ -395,9 +465,6 @@ class _DukenyiAppState extends State<DukenyiApp>
                   onViewSales: () => setState(() => tab = 2),
                   onViewPos: () => setState(() => tab = 1),
                   onViewStock: () => setState(() => tab = 3),
-                  neonApi: widget.neonApi,
-                  showAttendantTools:
-                      widget.neonSession?.role == UserRole.owner,
                 ),
                 SaleScreen(store: store, role: role),
                 if (role == UserRole.owner)

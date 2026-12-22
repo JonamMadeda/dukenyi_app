@@ -13,7 +13,7 @@ enum _OwnerTab { signIn, signUp }
 /// - Owners sign in, or create an account (server-side allowlisted during
 ///   development; see `POST /auth/register-owner` in `src/index.ts`).
 /// - Attendants only sign in -- their accounts are created by an owner
-///   (Shop tools > Attendant accounts), never by self sign-up.
+///   (Account > Shop tools > Attendant accounts), never self sign-up.
 /// On success the resolved [NeonSession] (with its role) is handed to
 /// [onAuthenticated], which routes to the owner or attendant UI.
 class AuthScreen extends StatefulWidget {
@@ -274,8 +274,8 @@ class _AuthScreenState extends State<AuthScreen> {
                         : identity == _Identity.attendant
                             ? 'Attendant accounts are created by your '
                                 'shop owner. Use the login they gave you.'
-                            : 'Shop owners can open Shop tools to create '
-                                'attendant accounts.',
+                            : 'Shop owners can open Account > Shop tools '
+                                'to create attendant accounts.',
                     textAlign: TextAlign.center,
                     style: textTheme.bodySmall,
                   ),

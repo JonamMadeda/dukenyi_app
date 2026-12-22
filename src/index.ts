@@ -1,4 +1,5 @@
 import { attachDatabasePool } from "@neon/functions";
+import { createHash, randomUUID } from "node:crypto";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { Pool } from "pg";
 
@@ -140,6 +141,179 @@ async function parseJson(request: Request): Promise<Record<string, unknown>> {
   }
 }
 
+// --- Shop snapshot versions (append-only cloud backup) ---
+// Every push stores a new immutable row in shop_snapshot_versions; the
+// shop_snapshots row is only a pointer to the latest version. A bad or
+// empty push therefore never destroys the previous good copy, and older
+// versions stay restorable under the retention policy in
+// pruneSnapshotVersions (all of the last 7 days, newest per week for
+// 12 weeks, per month for 36 months, per year, newest 3 always).
+
+const MAX_SNAPSHOT_BYTES = 10_000_000;
+
+/** Deterministic JSON encoding — must match `canonicalJsonEncode` in
+ * `lib/data/canonical_json.dart` (sorted keys, recursive). */
+function canonicalJson(value: unknown): string {
+  if (
+    value === null ||
+    typeof value === "number" ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    return `{${keys
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`)
+      .join(",")}}`;
+  }
+  return "null";
+}
+
+function shopDataHash(data: unknown): string {
+  return createHash("sha256").update(canonicalJson(data)).digest("hex");
+}
+
+function snapshotCounts(
+  data: Record<string, unknown>,
+): Record<string, number> {
+  const keys = [
+    "products",
+    "sales",
+    "restocks",
+    "expenses",
+    "adjustments",
+    "closings",
+    "counts",
+  ];
+  const counts: Record<string, number> = {};
+  for (const key of keys) {
+    counts[key] = Array.isArray(data[key]) ? (data[key] as unknown[]).length : 0;
+  }
+  return counts;
+}
+
+/** Structural validation mirroring the limits the Flutter client enforces
+ * on restore. Rejects oversized payloads, missing collections, and
+ * rows without a usable string id before anything is stored. */
+function validateSnapshotData(data: Record<string, unknown>): {
+  version: number;
+  counts: Record<string, number>;
+} {
+  const size = new TextEncoder().encode(JSON.stringify(data)).length;
+  if (size > MAX_SNAPSHOT_BYTES) {
+    throw new HttpError(413, "snapshot_too_large");
+  }
+  const version = data.version;
+  if (version !== 1 && version !== 2 && version !== 3) {
+    throw new HttpError(400, "invalid_snapshot");
+  }
+  const required = ["products", "sales", "restocks"];
+  if (version >= 2) required.push("expenses");
+  for (const key of required) {
+    if (!Array.isArray(data[key])) {
+      throw new HttpError(400, "invalid_snapshot");
+    }
+  }
+  const limits: Record<string, number> = {
+    products: 100_000,
+    sales: 1_000_000,
+    restocks: 1_000_000,
+    expenses: 1_000_000,
+    adjustments: 1_000_000,
+    closings: 100_000,
+    counts: 100_000,
+  };
+  for (const key of Object.keys(limits)) {
+    const rows = data[key];
+    if (rows === undefined) continue;
+    if (!Array.isArray(rows) || rows.length > limits[key]) {
+      throw new HttpError(400, "invalid_snapshot");
+    }
+  }
+  for (const key of ["products", "sales", "restocks", "expenses"]) {
+    const rows = data[key];
+    if (!Array.isArray(rows)) continue;
+    const seen = new Set<string>();
+    for (const row of rows as Record<string, unknown>[]) {
+      if (
+        typeof row !== "object" ||
+        row === null ||
+        typeof row.id !== "string" ||
+        row.id.length === 0 ||
+        seen.has(row.id)
+      ) {
+        throw new HttpError(400, "invalid_snapshot");
+      }
+      seen.add(row.id);
+    }
+  }
+  return { version, counts: snapshotCounts(data) };
+}
+
+async function pruneSnapshotVersions(shopId: string): Promise<void> {
+  // Events already rolled into the latest snapshot (seq <= event_seq)
+  // are redundant for new devices, which baseline from the snapshot.
+  // Keep a 90-day grace window for long-offline devices; anything older
+  // is dropped, and those devices detect the sequence gap on pull and
+  // re-bootstrap from the snapshot instead.
+  await pool.query(
+    `delete from public.shop_events e
+     where e.shop_id = $1
+       and e.created_at < now() - interval '90 days'
+       and e.seq <= coalesce(
+             (select event_seq from public.shop_snapshots where shop_id = $1), 0)`,
+    [shopId],
+  );
+  await pool.query(
+    `delete from public.shop_snapshot_versions v
+     where v.shop_id = $1
+       and not exists (
+         select 1 from (
+           (select id from public.shop_snapshot_versions
+             where shop_id = $1 order by created_at desc limit 3)
+           union
+           select id from (
+             select distinct on (generation) id, generation
+               from public.shop_snapshot_versions
+              where shop_id = $1
+              order by generation desc, created_at desc
+           ) newest_per_generation
+           union
+           select id from public.shop_snapshot_versions
+             where shop_id = $1 and created_at >= now() - interval '7 days'
+           union
+           select id from (
+             select distinct on (date_trunc('week', created_at)) id
+               from public.shop_snapshot_versions
+              where shop_id = $1 and created_at >= now() - interval '12 weeks'
+              order by date_trunc('week', created_at), created_at desc
+           ) newest_per_week
+           union
+           select id from (
+             select distinct on (date_trunc('month', created_at)) id
+               from public.shop_snapshot_versions
+              where shop_id = $1 and created_at >= now() - interval '36 months'
+              order by date_trunc('month', created_at), created_at desc
+           ) newest_per_month
+           union
+           select id from (
+             select distinct on (date_trunc('year', created_at)) id
+               from public.shop_snapshot_versions
+              where shop_id = $1 and created_at >= now() - interval '10 years'
+              order by date_trunc('year', created_at), created_at desc
+           ) newest_per_year
+         ) keep_ids where keep_ids.id = v.id
+       )`,
+    [shopId],
+  );
+}
+
 function validateCredentials(body: Record<string, unknown>): {
   name: string;
   email: string;
@@ -200,12 +374,16 @@ export default async function handler(request: Request): Promise<Response> {
           "POST /attendants",
           "GET /attendants",
           "GET /admin/overview",
+          "GET /admin/sync-health",
           "GET /admin/users",
           "POST /admin/users",
           "PATCH /admin/users/:id",
           "DELETE /admin/users/:id",
           "POST /snapshot",
           "GET /snapshot",
+          "GET /snapshot/versions",
+          "POST /events",
+          "GET /events",
         ],
       });
     }
@@ -294,6 +472,38 @@ export default async function handler(request: Request): Promise<Response> {
         shops: (shopsRes.rows[0] as { n: number }).n,
         recentUsers: (recentUsersRes.rows as Record<string, unknown>[]).map(profileRow),
       });
+    }
+
+    if (url.pathname === "/admin/sync-health" && request.method === "GET") {
+      await requireAdmin(request);
+      // Backup *metadata* only (when a shop last backed up, how many
+      // versions/events exist) so stale shops can be spotted and helped.
+      // Never returns snapshot or event contents.
+      const { rows } = await pool.query(
+        "select o.shop_id, o.email as owner_email, " +
+          "(select count(*)::int from public.app_users u where u.shop_id = o.shop_id) as users, " +
+          "s.updated_at as snapshot_updated_at, s.generation, " +
+          "(select count(*)::int from public.shop_snapshot_versions v where v.shop_id = o.shop_id) as versions, " +
+          "(select max(v.created_at) from public.shop_snapshot_versions v where v.shop_id = o.shop_id) as latest_version_at, " +
+          "(select count(*)::int from public.shop_events e where e.shop_id = o.shop_id and e.generation = coalesce(s.generation, 1)) as events_current_generation, " +
+          "(select max(e.created_at) from public.shop_events e where e.shop_id = o.shop_id) as latest_event_at " +
+          "from public.app_users o " +
+          "left join public.shop_snapshots s on s.shop_id = o.shop_id " +
+          "where o.role = 'owner' " +
+          "order by coalesce(s.updated_at, o.created_at) asc nulls first",
+      );
+      const shops = (rows as Record<string, unknown>[]).map((r) => ({
+        shopId: r.shop_id,
+        ownerEmail: r.owner_email,
+        users: r.users,
+        snapshotUpdatedAt: r.snapshot_updated_at,
+        generation: r.generation,
+        versions: r.versions,
+        latestVersionAt: r.latest_version_at,
+        eventsCurrentGeneration: r.events_current_generation,
+        latestEventAt: r.latest_event_at,
+      }));
+      return jsonResponse(request, { shops });
     }
 
     if (url.pathname === "/admin/users" && request.method === "GET") {
@@ -442,37 +652,460 @@ export default async function handler(request: Request): Promise<Response> {
       return jsonResponse(request, { attendants });
     }
 
-    if (url.pathname === "/snapshot" && request.method === "POST") {
+    if (url.pathname === "/events" && request.method === "POST") {
       const { userId, profile } = await requireProfile(request);
       const body = (await parseJson(request)) as {
         shopId?: unknown;
-        data?: unknown;
+        events?: unknown;
       };
       if (
         typeof body.shopId !== "string" ||
         body.shopId.length === 0 ||
         body.shopId.length > 100 ||
-        typeof body.data !== "object" ||
-        body.data === null
+        !Array.isArray(body.events) ||
+        body.events.length === 0 ||
+        body.events.length > 500
       ) {
         throw new HttpError(400, "invalid_body");
       }
       if (body.shopId !== profile.shopId) {
         throw new HttpError(403, "shop_mismatch");
       }
-      const { rows } = await pool.query<{ updated_at: Date }>(
-        `insert into public.shop_snapshots (shop_id, data, updated_by, updated_at)
-         values ($1, $2, $3, now())
-         on conflict (shop_id) do update
-           set data = excluded.data, updated_by = excluded.updated_by, updated_at = now()
-         returning updated_at`,
-        [body.shopId, JSON.stringify(body.data), userId],
+      const eventTypes = new Set([
+        "saleCreated",
+        "saleVoided",
+        "restockCreated",
+        "expenseCreated",
+        "expenseVoided",
+        "productUpserted",
+        "stockAdjusted",
+        "closingRecorded",
+        "countRecorded",
+      ]);
+      type ValidEvent = {
+        eventId: string;
+        type: string;
+        entityId: string;
+        payload: Record<string, unknown>;
+        deviceId: string | null;
+        clientCreatedAt: string | null;
+      };
+      const seen = new Set<string>();
+      const events: ValidEvent[] = [];
+      for (const raw of body.events as Record<string, unknown>[]) {
+        if (typeof raw !== "object" || raw === null) {
+          throw new HttpError(400, "invalid_event");
+        }
+        const eventId = raw.eventId;
+        const type = raw.type;
+        const entityId = raw.entityId;
+        const payload = raw.payload;
+        if (
+          typeof eventId !== "string" ||
+          eventId.length === 0 ||
+          eventId.length > 100 ||
+          typeof type !== "string" ||
+          !eventTypes.has(type) ||
+          typeof entityId !== "string" ||
+          entityId.length === 0 ||
+          entityId.length > 100 ||
+          typeof payload !== "object" ||
+          payload === null ||
+          Array.isArray(payload) ||
+          new TextEncoder().encode(JSON.stringify(payload)).length > 65_536
+        ) {
+          throw new HttpError(400, "invalid_event");
+        }
+        if (seen.has(eventId)) continue;
+        seen.add(eventId);
+        let clientCreatedAt: string | null = null;
+        if (typeof raw.createdAt === "string" && raw.createdAt.length > 0) {
+          if (Number.isNaN(Date.parse(raw.createdAt))) {
+            throw new HttpError(400, "invalid_event");
+          }
+          clientCreatedAt = raw.createdAt;
+        }
+        events.push({
+          eventId,
+          type,
+          entityId,
+          payload: payload as Record<string, unknown>,
+          deviceId:
+            typeof raw.deviceId === "string" && raw.deviceId.length <= 100
+              ? raw.deviceId
+              : null,
+          clientCreatedAt,
+        });
+      }
+      // Product catalog edits are owner-only, enforced here as well as in
+      // the client, so a tampered client cannot rewrite another shop's
+      // (or even its own attendant-tier) product definitions.
+      if (
+        profile.role !== "owner" &&
+        events.some((e) => e.type === "productUpserted")
+      ) {
+        throw new HttpError(403, "product_events_owner_only");
+      }
+
+      const client = await pool.connect();
+      let accepted = 0;
+      let latestSeq = 0;
+      let generation = 1;
+      try {
+        await client.query("begin");
+        const genRes = await client.query<{ g: number }>(
+          "select greatest(" +
+            "coalesce((select generation from public.shop_snapshots where shop_id = $1), 1), " +
+            "coalesce((select max(generation) from public.shop_snapshot_versions where shop_id = $1), 1)" +
+            ")::int as g",
+          [body.shopId],
+        );
+        generation = genRes.rows[0].g;
+        for (const e of events) {
+          const inserted = await client.query(
+            `insert into public.shop_events
+               (event_id, shop_id, generation, type, entity_id, payload,
+                device_id, actor_id, client_created_at)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             on conflict (event_id) do nothing returning seq`,
+            [
+              e.eventId,
+              body.shopId,
+              generation,
+              e.type,
+              e.entityId,
+              JSON.stringify(e.payload),
+              e.deviceId,
+              userId,
+              e.clientCreatedAt,
+            ],
+          );
+          if (inserted.rows.length > 0) accepted++;
+        }
+        const seqRes = await client.query<{ max_seq: string | null }>(
+          "select max(seq)::text as max_seq from public.shop_events " +
+            "where shop_id = $1 and generation = $2",
+          [body.shopId, generation],
+        );
+        latestSeq = Number(seqRes.rows[0].max_seq ?? 0);
+        await client.query("commit");
+      } catch (error) {
+        try {
+          await client.query("rollback");
+        } catch {
+          // Connection may already be broken; nothing to roll back.
+        }
+        throw error;
+      } finally {
+        client.release();
+      }
+      return jsonResponse(request, {
+        ok: true,
+        shopId: body.shopId,
+        accepted,
+        duplicates: events.length - accepted,
+        latestSeq,
+        generation,
+      }, 201);
+    }
+
+    if (url.pathname === "/events" && request.method === "GET") {
+      const { profile } = await requireProfile(request);
+      const shopId = url.searchParams.get("shopId");
+      if (!shopId) throw new HttpError(400, "shopId_required");
+      if (shopId !== profile.shopId) {
+        throw new HttpError(403, "shop_mismatch");
+      }
+      const afterSeq = Math.max(
+        0,
+        Math.floor(Number(url.searchParams.get("afterSeq") ?? "0") || 0),
       );
-      return jsonResponse(
-        request,
-        { ok: true, shopId: body.shopId, updatedAt: rows[0].updated_at },
-        201,
+      const limitParam = Number(url.searchParams.get("limit") ?? "200");
+      const limit = Number.isFinite(limitParam)
+        ? Math.min(500, Math.max(1, Math.floor(limitParam)))
+        : 200;
+      const genRes = await pool.query<{ g: number }>(
+        "select greatest(" +
+          "coalesce((select generation from public.shop_snapshots where shop_id = $1), 1), " +
+          "coalesce((select max(generation) from public.shop_snapshot_versions where shop_id = $1), 1)" +
+          ")::int as g",
+        [shopId],
       );
+      const generation = genRes.rows[0].g;
+      const { rows } = await pool.query(
+        "select seq, event_id, type, entity_id, payload, device_id, actor_id, " +
+          "client_created_at, created_at from public.shop_events " +
+          "where shop_id = $1 and generation = $2 and seq > $3 " +
+          "order by seq asc limit $4",
+        [shopId, generation, afterSeq, limit],
+      );
+      const seqRes = await pool.query<{
+        max_seq: string | null;
+        min_seq: string | null;
+      }>(
+        "select max(seq)::text as max_seq, min(seq)::text as min_seq " +
+          "from public.shop_events " +
+          "where shop_id = $1 and generation = $2",
+        [shopId, generation],
+      );
+      const latestSeq = Number(seqRes.rows[0].max_seq ?? 0);
+      // Oldest sequence still available; when none remain it is reported
+      // as latestSeq + 1 so lagging devices detect the gap and
+      // re-bootstrap from the snapshot instead of silently skipping.
+      const oldestSeq = seqRes.rows[0].min_seq
+        ? Number(seqRes.rows[0].min_seq)
+        : latestSeq + 1;
+      const events = (rows as Record<string, unknown>[]).map((r) => ({
+        seq: Number(r.seq),
+        eventId: r.event_id,
+        type: r.type,
+        entityId: r.entity_id,
+        payload: r.payload,
+        deviceId: r.device_id,
+        actorId: r.actor_id,
+        createdAt:
+          r.client_created_at ??
+          (r.created_at instanceof Date
+            ? r.created_at.toISOString()
+            : r.created_at),
+        serverCreatedAt:
+          r.created_at instanceof Date
+            ? r.created_at.toISOString()
+            : r.created_at,
+      }));
+      return jsonResponse(request, {
+        shopId,
+        generation,
+        latestSeq,
+        oldestSeq,
+        events,
+      });
+    }
+
+    if (url.pathname === "/snapshot" && request.method === "POST") {
+      const { userId, profile } = await requireProfile(request);
+      const body = (await parseJson(request)) as {
+        shopId?: unknown;
+        data?: unknown;
+        versionId?: unknown;
+        dataHash?: unknown;
+        deviceId?: unknown;
+        generation?: unknown;
+        replace?: unknown;
+      };
+      if (
+        typeof body.shopId !== "string" ||
+        body.shopId.length === 0 ||
+        body.shopId.length > 100 ||
+        typeof body.data !== "object" ||
+        body.data === null ||
+        Array.isArray(body.data)
+      ) {
+        throw new HttpError(400, "invalid_body");
+      }
+      if (body.shopId !== profile.shopId) {
+        throw new HttpError(403, "shop_mismatch");
+      }
+      const data = body.data as Record<string, unknown>;
+      const { version: schemaVersion, counts } = validateSnapshotData(data);
+      const computedHash = shopDataHash(data);
+      if (
+        typeof body.dataHash === "string" &&
+        body.dataHash.length > 0 &&
+        body.dataHash !== computedHash
+      ) {
+        throw new HttpError(400, "hash_mismatch");
+      }
+      const replace = body.replace === true;
+      if (replace && profile.role !== "owner") {
+        throw new HttpError(403, "replace_owner_only");
+      }
+      const versionId =
+        typeof body.versionId === "string" &&
+        body.versionId.length > 0 &&
+        body.versionId.length <= 100
+          ? body.versionId
+          : randomUUID();
+      const deviceId =
+        typeof body.deviceId === "string" && body.deviceId.length <= 100
+          ? body.deviceId
+          : null;
+      const sizeBytes = new TextEncoder().encode(
+        JSON.stringify(data),
+      ).length;
+
+      const client = await pool.connect();
+      let result: Record<string, unknown>;
+      try {
+        await client.query("begin");
+        const existing = await client.query<{
+          id: string;
+          data_hash: string;
+          generation: number;
+          created_at: Date;
+        }>(
+          "select id, data_hash, generation, created_at " +
+            "from public.shop_snapshot_versions where id = $1",
+          [versionId],
+        );
+        if (existing.rows.length > 0) {
+          const row = existing.rows[0];
+          if (row.data_hash !== computedHash) {
+            throw new HttpError(409, "version_conflict");
+          }
+          // Idempotent retry of a push whose response was lost.
+          await client.query("commit");
+          return jsonResponse(request, {
+            ok: true,
+            shopId: body.shopId,
+            versionId: row.id,
+            dataHash: row.data_hash,
+            generation: row.generation,
+            updatedAt: row.created_at,
+            deduplicated: true,
+          }, 201);
+        }
+
+        const genRes = await client.query<{
+          generation: number;
+          version_count: number;
+        }>(
+          "select coalesce(max(generation), 1)::int as generation, " +
+            "count(*)::int as version_count " +
+            "from public.shop_snapshot_versions where shop_id = $1",
+          [body.shopId],
+        );
+        const currentGeneration = genRes.rows[0].generation;
+        const hasVersions = genRes.rows[0].version_count > 0;
+        let newGeneration = currentGeneration;
+        if (replace) {
+          newGeneration = hasVersions ? currentGeneration + 1 : 1;
+        } else if (
+          typeof body.generation === "number" &&
+          body.generation !== currentGeneration
+        ) {
+          throw new HttpError(409, "stale_generation");
+        }
+
+        if (!replace) {
+          const latest = await client.query<{ data: Record<string, unknown> }>(
+            "select data from public.shop_snapshots where shop_id = $1",
+            [body.shopId],
+          );
+          if (latest.rows.length > 0) {
+            const existingCounts = snapshotCounts(latest.rows[0].data);
+            if (
+              (existingCounts.products > 0 || existingCounts.sales > 0) &&
+              counts.products === 0 &&
+              counts.sales === 0
+            ) {
+              throw new HttpError(409, "empty_snapshot_rejected");
+            }
+          }
+        }
+
+        await client.query(
+          `insert into public.shop_snapshot_versions
+             (id, shop_id, data, data_hash, generation, schema_version,
+              record_counts, size_bytes, created_by, device_id)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [
+            versionId,
+            body.shopId,
+            JSON.stringify(data),
+            computedHash,
+            newGeneration,
+            schemaVersion,
+            JSON.stringify(counts),
+            sizeBytes,
+            userId,
+            deviceId,
+          ],
+        );
+        const seqRes = await client.query<{ event_seq: string | number }>(
+          "select coalesce(max(seq), 0)::text as event_seq " +
+            "from public.shop_events where shop_id = $1 and generation = $2",
+          [body.shopId, newGeneration],
+        );
+        const eventSeq = Number(seqRes.rows[0].event_seq);
+        const pointer = await client.query<{ updated_at: Date }>(
+          `insert into public.shop_snapshots
+             (shop_id, data, updated_by, updated_at, generation, latest_version_id, event_seq, data_hash)
+           values ($1, $2, $3, now(), $4, $5, $6, $7)
+           on conflict (shop_id) do update
+             set data = excluded.data, updated_by = excluded.updated_by,
+                 updated_at = now(), generation = excluded.generation,
+                 latest_version_id = excluded.latest_version_id,
+                 event_seq = excluded.event_seq, data_hash = excluded.data_hash
+           returning updated_at`,
+          [
+            body.shopId,
+            JSON.stringify(data),
+            userId,
+            newGeneration,
+            versionId,
+            eventSeq,
+            computedHash,
+          ],
+        );
+        await client.query("commit");
+        result = {
+          ok: true,
+          shopId: body.shopId,
+          versionId,
+          dataHash: computedHash,
+          generation: newGeneration,
+          updatedAt: pointer.rows[0].updated_at,
+        };
+      } catch (error) {
+        try {
+          await client.query("rollback");
+        } catch {
+          // Connection may already be broken; nothing to roll back.
+        }
+        throw error;
+      } finally {
+        client.release();
+      }
+      // Retention pruning is housekeeping: never fail a successful push.
+      try {
+        await pruneSnapshotVersions(body.shopId as string);
+      } catch (error) {
+        console.error("snapshot version pruning failed", error);
+      }
+      return jsonResponse(request, result!, 201);
+    }
+
+    if (url.pathname === "/snapshot/versions" && request.method === "GET") {
+      const { profile } = await requireProfile(request);
+      const shopId = url.searchParams.get("shopId");
+      if (!shopId) throw new HttpError(400, "shopId_required");
+      if (shopId !== profile.shopId) {
+        throw new HttpError(403, "shop_mismatch");
+      }
+      const limitParam = Number(url.searchParams.get("limit") ?? "50");
+      const limit = Number.isFinite(limitParam)
+        ? Math.min(200, Math.max(1, Math.floor(limitParam)))
+        : 50;
+      const { rows } = await pool.query(
+        "select id, data_hash, generation, schema_version, record_counts, " +
+          "size_bytes, created_by, device_id, created_at " +
+          "from public.shop_snapshot_versions where shop_id = $1 " +
+          "order by created_at desc limit $2",
+        [shopId, limit],
+      );
+      const versions = (rows as Record<string, unknown>[]).map((r) => ({
+        id: r.id,
+        dataHash: r.data_hash,
+        generation: r.generation,
+        schemaVersion: r.schema_version,
+        recordCounts: r.record_counts,
+        sizeBytes: r.size_bytes,
+        createdBy: r.created_by,
+        deviceId: r.device_id,
+        createdAt: r.created_at,
+      }));
+      return jsonResponse(request, { shopId, versions });
     }
 
     if (url.pathname === "/snapshot" && request.method === "GET") {
@@ -482,14 +1115,48 @@ export default async function handler(request: Request): Promise<Response> {
       if (shopId !== profile.shopId) {
         throw new HttpError(403, "shop_mismatch");
       }
+      const versionId = url.searchParams.get("versionId");
+      if (versionId) {
+        const { rows } = await pool.query(
+          "select id, data, data_hash, generation, created_at " +
+            "from public.shop_snapshot_versions where id = $1 and shop_id = $2",
+          [versionId, shopId],
+        );
+        if (rows.length === 0) {
+          return jsonResponse(request, { error: "snapshot_not_found" }, 404);
+        }
+        const row = rows[0] as Record<string, unknown>;
+        return jsonResponse(request, {
+          shopId,
+          versionId: row.id,
+          data: row.data,
+          dataHash: row.data_hash,
+          generation: row.generation,
+          updatedAt: row.created_at,
+        });
+      }
       const { rows } = await pool.query(
-        "select data, updated_at, updated_by from public.shop_snapshots where shop_id = $1",
+        "select data, updated_at, updated_by, latest_version_id, generation, event_seq, data_hash " +
+          "from public.shop_snapshots where shop_id = $1",
         [shopId],
       );
       if (rows.length === 0) {
         return jsonResponse(request, { error: "snapshot_not_found" }, 404);
       }
-      return jsonResponse(request, { shopId, ...rows[0] });
+      const row = rows[0] as Record<string, unknown>;
+      const meta: Record<string, unknown> = {
+        shopId,
+        versionId: row.latest_version_id ?? null,
+        dataHash: row.data_hash ?? shopDataHash(row.data),
+        generation: row.generation ?? 1,
+        eventSeq: Number(row.event_seq ?? 0),
+        updatedAt: row.updated_at,
+        updatedBy: row.updated_by,
+      };
+      if (url.searchParams.get("meta") === "1") {
+        return jsonResponse(request, meta);
+      }
+      return jsonResponse(request, { ...meta, data: row.data });
     }
 
     return jsonResponse(request, { error: "not_found" }, 404);

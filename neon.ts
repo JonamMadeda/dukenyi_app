@@ -3,6 +3,11 @@ import { defineConfig } from "@neon/config/v1";
 export default defineConfig({
   // Declare your Neon services here
   auth: true,
+  buckets: {
+    // Private, operator-only: encrypted off-Neon database dumps written
+    // by scripts/backup-dump.mjs. Never served to app clients.
+    "dukenyi-backups": {},
+  },
   functions: {
     api: {
       name: "dukenyi api",

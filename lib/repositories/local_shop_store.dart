@@ -9,7 +9,9 @@ import '../models/dailysummary.dart';
 import '../models/expense.dart';
 import '../models/stock_movement.dart';
 import '../models/daily_tools.dart';
+import '../data/ids.dart';
 import '../data/shop_snapshot.dart';
+import '../sync/shop_event.dart';
 import 'shop_store.dart';
 
 class LocalShopStore extends ChangeNotifier implements ShopStore {
@@ -21,7 +23,6 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   final List<StockAdjustment> _adjustments = [];
   final List<ClosingRecord> _closings = [];
   final List<StockCountRecord> _counts = [];
-  int _sequence = 0;
   @override
   Future<void> flush() async {}
 
@@ -43,7 +44,7 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     _counts.addAll(counts);
   }
   @override
-  String newId() => '${DateTime.now().microsecondsSinceEpoch}-${_sequence++}';
+  String newId() => newUuid();
   @override
   List<Product> get products => List.unmodifiable(_products);
   @override
@@ -66,6 +67,326 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   @override
   List<StockCountRecord> get stockCounts =>
       List.unmodifiable([..._counts]..sort((a, b) => b.date.compareTo(a.date)));
+
+  // --- Event journal ---
+  // Every local mutation appends a ShopEvent (see shop_event.dart) so the
+  // sync service can replicate record-by-record instead of swapping whole
+  // snapshots. Remote events are applied idempotently; eventSink lets the
+  // persistent store write the journal through to the on-device event
+  // database (synced flag distinguishes local pending from remote-applied).
+  final List<ShopEvent> _journal = [];
+  final Set<String> _pendingEventIds = {};
+  final Set<String> _appliedEventIds = {};
+  final List<ShopEvent> _deferredEvents = [];
+  final Map<String, int> _eventCreatedOpeningQty = {};
+  final Map<String, DateTime> _productEditAt = {};
+  bool _applyingRemote = false;
+
+  /// Optional sink called for every journaled event: (event, isPending).
+  void Function(ShopEvent event, bool pending)? eventSink;
+
+  List<ShopEvent> get journal => List.unmodifiable(_journal);
+
+  @override
+  List<ShopEvent> pendingEvents() => [
+        for (final e in _journal)
+          if (_pendingEventIds.contains(e.eventId)) e,
+      ];
+
+  @override
+  void markEventsSynced(Iterable<String> eventIds) {
+    _pendingEventIds.removeAll(eventIds);
+  }
+
+  /// Replaces the journal contents (used when reopening the persistent
+  /// store, whose on-device journal was loaded from its event database).
+  void loadJournal(List<ShopEvent> events, Set<String> pendingIds) {
+    _journal
+      ..clear()
+      ..addAll(events);
+    _appliedEventIds
+      ..clear()
+      ..addAll(events.map((e) => e.eventId));
+    _pendingEventIds
+      ..clear()
+      ..addAll(pendingIds);
+    _deferredEvents.clear();
+    _eventCreatedOpeningQty.clear();
+    _productEditAt.clear();
+    for (final e in events) {
+      if (e.type == ShopEventType.productUpserted) {
+        final last = _productEditAt[e.entityId];
+        if (last == null || e.createdAt.isAfter(last)) {
+          _productEditAt[e.entityId] = e.createdAt;
+        }
+      }
+    }
+  }
+
+  void _clearJournal() {
+    _journal.clear();
+    _pendingEventIds.clear();
+    _appliedEventIds.clear();
+    _deferredEvents.clear();
+    _eventCreatedOpeningQty.clear();
+    _productEditAt.clear();
+  }
+
+  /// Drops synced (already replicated) journal entries older than
+  /// [cutoff] from memory. Pending entries are never dropped. Applied
+  /// event IDs are retained for the session; entity-level dedupe
+  /// protects against replays after a restart.
+  void pruneSyncedJournalBefore(DateTime cutoff) {
+    _journal.removeWhere((e) =>
+        !_pendingEventIds.contains(e.eventId) &&
+        e.createdAt.isBefore(cutoff));
+  }
+
+  /// Re-applies journal events on top of the loaded snapshot state.
+  /// Entity-level dedupe in [_applyEvent] makes events already reflected
+  /// in the snapshot no-ops, while events journaled after the last
+  /// snapshot write (the normal case now that snapshot writes are
+  /// coalesced) restore exactly the missing mutations. Used by the
+  /// persistent store on open.
+  void replayJournalEvents() {
+    if (_journal.isEmpty) return;
+    final appliedBefore = Set<String>.of(_appliedEventIds);
+    _appliedEventIds.clear();
+    for (final event in List.of(_journal)) {
+      try {
+        if (_canApply(event)) {
+          _applyEvent(event);
+        } else if (!_deferredEvents.contains(event)) {
+          _deferredEvents.add(event);
+        }
+      } catch (_) {
+        // Skip malformed entries; snapshot state stays authoritative.
+      }
+    }
+    _retryDeferred();
+    _appliedEventIds
+      ..clear()
+      ..addAll(appliedBefore)
+      ..addAll(_journal.map((e) => e.eventId));
+  }
+
+  ShopEvent? _emit(
+      ShopEventType type, String entityId, Map<String, Object?> payload) {
+    if (_applyingRemote) return null;
+    final event = ShopEvent(
+      eventId: newUuid(),
+      type: type,
+      entityId: entityId,
+      payload: payload,
+      createdAt: DateTime.now(),
+    );
+    _journal.add(event);
+    _pendingEventIds.add(event.eventId);
+    _appliedEventIds.add(event.eventId);
+    eventSink?.call(event, true);
+    return event;
+  }
+
+  void _recordRemote(ShopEvent event) {
+    _journal.add(event);
+    _appliedEventIds.add(event.eventId);
+    eventSink?.call(event, false);
+  }
+
+  bool _canApply(ShopEvent event) {
+    bool hasProduct(String id) => _products.any((p) => p.id == id);
+    return switch (event.type) {
+      ShopEventType.saleCreated =>
+        saleFromRow(event.payload).items.every((i) => hasProduct(i.productId)),
+      ShopEventType.saleVoided => _sales.any((s) => s.id == event.entityId),
+      ShopEventType.restockCreated =>
+        hasProduct(event.payload['productId'] as String),
+      ShopEventType.stockAdjusted =>
+        hasProduct(event.payload['productId'] as String),
+      ShopEventType.countRecorded =>
+        countFromRow(Map<String, Object?>.from(event.payload['count'] as Map))
+            .lines
+            .every((l) => hasProduct(l.productId)),
+      _ => true,
+    };
+  }
+
+  @override
+  void applyRemoteEvent(ShopEvent event) {
+    if (_appliedEventIds.contains(event.eventId)) return;
+    try {
+      if (!_canApply(event)) {
+        if (!_deferredEvents.contains(event)) _deferredEvents.add(event);
+        return;
+      }
+      _applyEvent(event);
+    } catch (_) {
+      // A malformed event must not wedge sync: record it as consumed.
+      _recordRemote(event);
+      return;
+    }
+    _recordRemote(event);
+    _retryDeferred();
+    notifyListeners();
+  }
+
+  void _retryDeferred() {
+    var progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (final event in List.of(_deferredEvents)) {
+        if (_appliedEventIds.contains(event.eventId)) {
+          _deferredEvents.remove(event);
+          continue;
+        }
+        try {
+          if (_canApply(event)) {
+            _deferredEvents.remove(event);
+            _applyEvent(event);
+            _recordRemote(event);
+            progressed = true;
+          }
+        } catch (_) {
+          _deferredEvents.remove(event);
+          _recordRemote(event);
+        }
+      }
+    }
+  }
+
+  void _restoreSaleStock(Sale sale) {
+    for (final item in sale.items) {
+      final i = _products.indexWhere((p) => p.id == item.productId);
+      if (i >= 0) {
+        _products[i] = _products[i]
+            .copyWith(quantity: _products[i].quantity + item.quantity);
+      }
+    }
+  }
+
+  void _applyEvent(ShopEvent event) {
+    _applyingRemote = true;
+    try {
+      switch (event.type) {
+        case ShopEventType.saleCreated:
+          final sale = saleFromRow(event.payload);
+          final idx = _sales.indexWhere((s) => s.id == sale.id);
+          if (idx >= 0) {
+            if (sale.voided && !_sales[idx].voided) {
+              _restoreSaleStock(_sales[idx]);
+              _sales[idx] = sale;
+            }
+          } else {
+            _sales.add(sale);
+            for (final item in sale.items) {
+              final i = _products.indexWhere((p) => p.id == item.productId);
+              if (i >= 0) {
+                final q = _products[i].quantity - item.quantity;
+                _products[i] = _products[i].copyWith(quantity: q < 0 ? 0 : q);
+              }
+            }
+          }
+        case ShopEventType.saleVoided:
+          final idx = _sales.indexWhere((s) => s.id == event.entityId);
+          if (idx >= 0 && !_sales[idx].voided) {
+            _restoreSaleStock(_sales[idx]);
+            try {
+              _sales[idx] = saleFromRow(event.payload);
+            } catch (_) {
+              _sales[idx] = _sales[idx].asVoided();
+            }
+          }
+        case ShopEventType.restockCreated:
+          final restock = restockFromRow(event.payload);
+          if (!_restocks.any((r) => r.id == restock.id)) {
+            _restocks.add(restock);
+            final i = _products.indexWhere((p) => p.id == restock.productId);
+            if (i >= 0) {
+              _products[i] = _products[i].copyWith(
+                quantity: _products[i].quantity + restock.quantity,
+                buyingPrice: restock.buyingPrice,
+              );
+            }
+          }
+        case ShopEventType.expenseCreated:
+          final expense = expenseFromRow(event.payload);
+          if (!_expenses.any((e) => e.id == expense.id)) {
+            _expenses.add(expense);
+          }
+        case ShopEventType.expenseVoided:
+          final idx = _expenses.indexWhere((e) => e.id == event.entityId);
+          if (idx >= 0 && !_expenses[idx].voided) {
+            _expenses[idx] = _expenses[idx].asVoided();
+          }
+        case ShopEventType.productUpserted:
+          final product = productFromRow(event.payload);
+          final idx = _products.indexWhere((p) => p.id == product.id);
+          if (idx < 0) {
+            // Create with the sender's opening quantity; the opening
+            // adjustment event that follows is recorded without applying
+            // its delta again (see stockAdjusted). This also keeps a
+            // deferred sale from racing ahead of the opening stock when
+            // events arrive out of order.
+            _products.add(product);
+            _eventCreatedOpeningQty[product.id] = product.quantity;
+            _productEditAt[product.id] = event.createdAt;
+          } else {
+            // Ignore stale edits: an offline device's older edit arriving
+            // after a newer one must not regress name/prices.
+            final lastEdit = _productEditAt[product.id];
+            if (lastEdit == null || !event.createdAt.isBefore(lastEdit)) {
+              _products[idx] =
+                  product.copyWith(quantity: _products[idx].quantity);
+              _productEditAt[product.id] = event.createdAt;
+            }
+          }
+        case ShopEventType.stockAdjusted:
+          final adjustment = adjustmentFromRow(event.payload);
+          if (!_adjustments.any((a) => a.id == adjustment.id)) {
+            _adjustments.add(adjustment);
+            final i = _products.indexWhere((p) => p.id == adjustment.productId);
+            final openingQty =
+                _eventCreatedOpeningQty.remove(adjustment.productId);
+            final isOpeningAdjustment =
+                openingQty != null && adjustment.delta == openingQty;
+            if (i >= 0 && !isOpeningAdjustment) {
+              final q = _products[i].quantity + adjustment.delta;
+              _products[i] = _products[i].copyWith(quantity: q < 0 ? 0 : q);
+            }
+          }
+        case ShopEventType.closingRecorded:
+          final closing = closingFromRow(event.payload);
+          final idx =
+              _closings.indexWhere((c) => c.day.isAtSameMomentAs(closing.day));
+          if (idx < 0) {
+            _closings.add(closing);
+          } else if (closing.recordedAt.isAfter(_closings[idx].recordedAt)) {
+            _closings[idx] = closing;
+          }
+        case ShopEventType.countRecorded:
+          final count = countFromRow(
+              Map<String, Object?>.from(event.payload['count'] as Map));
+          if (!_counts.any((c) => c.id == count.id)) {
+            _counts.add(count);
+            for (final raw in (event.payload['adjustments'] as List)) {
+              final adjustment =
+                  adjustmentFromRow(Map<String, Object?>.from(raw as Map));
+              if (!_adjustments.any((a) => a.id == adjustment.id)) {
+                _adjustments.add(adjustment);
+              }
+            }
+            for (final line in count.lines) {
+              final i = _products.indexWhere((p) => p.id == line.productId);
+              if (i >= 0) {
+                _products[i] = _products[i].copyWith(quantity: line.actual);
+              }
+            }
+          }
+      }
+    } finally {
+      _applyingRemote = false;
+    }
+  }
 
   @override
   ShopSnapshot exportSnapshot() => ShopSnapshot(
@@ -104,6 +425,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     _counts
       ..clear()
       ..addAll(copy.counts);
+    // A restored snapshot re-baselines the shop: the journal that led to
+    // the previous state no longer applies to these records.
+    _clearJournal();
     notifyListeners();
   }
 
@@ -142,6 +466,7 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     } else {
       _closings[index] = record;
     }
+    _emit(ShopEventType.closingRecorded, record.id, closingRow(record));
     notifyListeners();
   }
 
@@ -168,13 +493,21 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
           expected: p.quantity,
           actual: entry.value));
     }
+    final adjustments = <StockAdjustment>[];
     for (final line in lines) {
       final index = _products.indexWhere((p) => p.id == line.productId);
-      _adjustment(_products[index], line.difference, 'Physical count');
+      final adjustment =
+          _adjustment(_products[index], line.difference, 'Physical count');
+      if (adjustment != null) adjustments.add(adjustment);
       _products[index] = _products[index].copyWith(quantity: line.actual);
     }
-    _counts
-        .add(StockCountRecord(id: newId(), date: DateTime.now(), lines: lines));
+    final count =
+        StockCountRecord(id: newId(), date: DateTime.now(), lines: lines);
+    _counts.add(count);
+    _emit(ShopEventType.countRecorded, count.id, {
+      'count': countRow(count),
+      'adjustments': [for (final a in adjustments) adjustmentRow(a)],
+    });
     notifyListeners();
   }
 
@@ -224,16 +557,18 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     return movements;
   }
 
-  void _adjustment(Product p, int delta, String reason) {
-    if (delta == 0) return;
-    _adjustments.add(StockAdjustment(
+  StockAdjustment? _adjustment(Product p, int delta, String reason) {
+    if (delta == 0) return null;
+    final adjustment = StockAdjustment(
       id: newId(),
       productId: p.id,
       productName: p.name,
       delta: delta,
       reason: reason,
       date: DateTime.now(),
-    ));
+    );
+    _adjustments.add(adjustment);
+    return adjustment;
   }
 
   @override
@@ -246,13 +581,15 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
       throw ArgumentError(
           'Enter a category, description, positive amount and valid date.');
     }
-    _expenses.add(Expense(
+    final expense = Expense(
       id: newId(),
       category: category.trim(),
       description: description.trim(),
       amount: amount,
       date: date,
-    ));
+    );
+    _expenses.add(expense);
+    _emit(ShopEventType.expenseCreated, expense.id, expenseRow(expense));
     notifyListeners();
   }
 
@@ -261,6 +598,7 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     final index = _expenses.indexWhere((e) => e.id == id);
     if (index < 0 || _expenses[index].voided) return;
     _expenses[index] = _expenses[index].asVoided();
+    _emit(ShopEventType.expenseVoided, id, expenseRow(_expenses[index]));
     notifyListeners();
   }
 
@@ -275,13 +613,23 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
       throw ArgumentError('Enter valid product details.');
     }
     final index = _products.indexWhere((p) => p.id == product.id);
+    StockAdjustment? adjustment;
     if (index < 0) {
       _products.add(product);
-      _adjustment(product, product.quantity, 'Opening stock');
+      adjustment = _adjustment(product, product.quantity, 'Opening stock');
     } else {
-      _adjustment(product, product.quantity - _products[index].quantity,
-          'Product edit');
+      adjustment = _adjustment(product,
+          product.quantity - _products[index].quantity, 'Product edit');
       _products[index] = product;
+    }
+    final productEvent = _emit(
+        ShopEventType.productUpserted, product.id, productRow(product));
+    if (productEvent != null) {
+      _productEditAt[product.id] = productEvent.createdAt;
+    }
+    if (adjustment != null) {
+      _emit(ShopEventType.stockAdjusted, adjustment.id,
+          adjustmentRow(adjustment));
     }
     notifyListeners();
   }
@@ -291,9 +639,15 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     if (quantity < 0) throw ArgumentError('Stock cannot be negative.');
     final index = _products.indexWhere((p) => p.id == id);
     if (index < 0) throw ArgumentError('Product not found.');
-    _adjustment(_products[index], quantity - _products[index].quantity,
+    final adjustment = _adjustment(
+        _products[index],
+        quantity - _products[index].quantity,
         reason.trim().isEmpty ? 'Stock count' : reason.trim());
     _products[index] = _products[index].copyWith(quantity: quantity);
+    if (adjustment != null) {
+      _emit(ShopEventType.stockAdjusted, adjustment.id,
+          adjustmentRow(adjustment));
+    }
     notifyListeners();
   }
 
@@ -326,16 +680,16 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         quantity: _products[index].quantity - item.quantity,
       );
     }
-    _sales.add(
-      Sale(
-        id: newId(),
-        shopId: shopId,
-        createdAt: DateTime.now(),
-        paymentMethod: payment,
-        role: role,
-        items: items,
-      ),
+    final sale = Sale(
+      id: newId(),
+      shopId: shopId,
+      createdAt: DateTime.now(),
+      paymentMethod: payment,
+      role: role,
+      items: items,
     );
+    _sales.add(sale);
+    _emit(ShopEventType.saleCreated, sale.id, saleRow(sale));
     notifyListeners();
   }
 
@@ -350,7 +704,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         quantity: _products[i].quantity + item.quantity,
       );
     }
-    _sales[index] = sale.asVoided();
+    final voided = sale.asVoided();
+    _sales[index] = voided;
+    _emit(ShopEventType.saleVoided, id, saleRow(voided));
     notifyListeners();
   }
 
@@ -365,16 +721,16 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
       quantity: p.quantity + quantity,
       buyingPrice: buyingPrice,
     );
-    _restocks.add(
-      Restock(
-        id: newId(),
-        productId: id,
-        productName: p.name,
-        quantity: quantity,
-        buyingPrice: buyingPrice,
-        createdAt: DateTime.now(),
-      ),
+    final restock = Restock(
+      id: newId(),
+      productId: id,
+      productName: p.name,
+      quantity: quantity,
+      buyingPrice: buyingPrice,
+      createdAt: DateTime.now(),
     );
+    _restocks.add(restock);
+    _emit(ShopEventType.restockCreated, restock.id, restockRow(restock));
     notifyListeners();
   }
 
@@ -428,8 +784,7 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     for (final r in _restocks.where((r) => inRange(r.createdAt))) {
       spend += r.cost;
     }
-    for (final e
-        in _expenses.where((e) => !e.voided && inRange(e.date))) {
+    for (final e in _expenses.where((e) => !e.voided && inRange(e.date))) {
       expenseTotal += e.amount;
     }
     return DailySummary(

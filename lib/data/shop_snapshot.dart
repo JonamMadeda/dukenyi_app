@@ -236,6 +236,18 @@ class ShopSnapshot {
     return snapshot;
   }
 
+  /// Record counts per collection, used in backup/cloud metadata so a
+  /// restore can be described (and sanity-checked) without opening it.
+  Map<String, int> get recordCounts => {
+        'products': products.length,
+        'sales': sales.length,
+        'restocks': restocks.length,
+        'expenses': expenses.length,
+        'adjustments': adjustments.length,
+        'closings': closings.length,
+        'counts': counts.length,
+      };
+
   void validate() {
     final ids = products.map((p) => p.id).toSet();
     if (ids.length != products.length ||

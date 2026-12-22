@@ -181,8 +181,8 @@ class NeonApi {
 
   /// Mints a short-lived JWT for the signed-in session (`GET /token`).
   Future<String> fetchToken() async {
-    final response =
-        await _send((client) => client.get(_authUri('/token'), headers: _headers()));
+    final response = await _send(
+        (client) => client.get(_authUri('/token'), headers: _headers()));
     final token = _ok(response)['token'];
     if (token is String && token.isNotEmpty) return token;
     throw const NeonApiException(0, 'token missing from response');
@@ -250,9 +250,21 @@ class NeonApi {
     return _ok(response);
   }
 
+  /// Backup-health metadata per shop (last cloud snapshot/version/event
+  /// activity). Contains no shop record contents.
+  Future<List<Map<String, dynamic>>> adminSyncHealth(String token) async {
+    final response = await _send((client) => client.get(
+          _apiUri('/admin/sync-health'),
+          headers: _headers(bearer: token),
+        ));
+    final list = _ok(response)['shops'];
+    if (list is List) return list.whereType<Map<String, dynamic>>().toList();
+    return const [];
+  }
+
   /// Lists every app user (optionally filtered by role name).
-  Future<List<Map<String, dynamic>>> adminListUsers(
-      String token, {String? role}) async {
+  Future<List<Map<String, dynamic>>> adminListUsers(String token,
+      {String? role}) async {
     final response = await _send((client) => client.get(
           _apiUri('/admin/users')
               .replace(queryParameters: role == null ? null : {'role': role}),
@@ -319,26 +331,254 @@ class NeonApi {
     return _ok(response);
   }
 
-  /// Pushes a shop snapshot JSON document to Postgres via the Function.
+  /// Pushes a shop snapshot as a new immutable cloud version. The server
+  /// verifies [dataHash] (SHA-256 of the canonical snapshot JSON), keeps
+  /// the previous versions, and — unless this is an owner [replace] of the
+  /// whole shop — rejects pushes based on a stale merge generation.
   Future<Map<String, dynamic>> pushSnapshot(
-      String token, String shopId, Map<String, dynamic> data) async {
+      String token, String shopId, Map<String, dynamic> data,
+      {String? versionId,
+      String? dataHash,
+      String? deviceId,
+      int? generation,
+      bool replace = false}) async {
     final response = await _send((client) => client.post(
           _apiUri('/snapshot'),
           headers: _headers(json: true, bearer: token),
-          body: jsonEncode({'shopId': shopId, 'data': data}),
+          body: jsonEncode({
+            'shopId': shopId,
+            'data': data,
+            if (versionId != null) 'versionId': versionId,
+            if (dataHash != null) 'dataHash': dataHash,
+            if (deviceId != null) 'deviceId': deviceId,
+            if (generation != null) 'generation': generation,
+            if (replace) 'replace': true,
+          }),
         ));
     return _ok(response);
   }
 
-  /// Pulls the latest snapshot for [shopId], or null when none exists yet.
-  Future<Map<String, dynamic>?> pullSnapshot(
-      String token, String shopId) async {
+  /// Pulls the latest snapshot (or one specific [versionId]) for [shopId]
+  /// together with its version metadata, or null when none exists yet.
+  Future<NeonSnapshotPull?> pullSnapshotRecord(String token, String shopId,
+      {String? versionId}) async {
     final response = await _send((client) => client.get(
-          _apiUri('/snapshot').replace(queryParameters: {'shopId': shopId}),
+          _apiUri('/snapshot').replace(queryParameters: {
+            'shopId': shopId,
+            if (versionId != null) 'versionId': versionId,
+          }),
           headers: _headers(bearer: token),
         ));
     if (response.statusCode == 404) return null;
-    final data = _ok(response)['data'];
-    return data is Map<String, dynamic> ? data : null;
+    final decoded = _ok(response);
+    final data = decoded['data'];
+    if (data is! Map<String, dynamic>) return null;
+    return NeonSnapshotPull(
+      data: data,
+      versionId: decoded['versionId'] as String?,
+      hash: decoded['dataHash'] as String?,
+      generation: (decoded['generation'] as num?)?.toInt(),
+      eventSeq: (decoded['eventSeq'] as num?)?.toInt(),
+      updatedAt: DateTime.tryParse('${decoded['updatedAt'] ?? ''}'),
+    );
   }
+
+  /// Fetches only the latest version metadata for [shopId] (hash and
+  /// generation, without downloading the snapshot data), or null when no
+  /// cloud snapshot exists yet. Lets sync skip the download when this
+  /// device is already up to date.
+  Future<NeonSnapshotPull?> pullSnapshotMeta(
+      String token, String shopId) async {
+    final response = await _send((client) => client.get(
+          _apiUri('/snapshot')
+              .replace(queryParameters: {'shopId': shopId, 'meta': '1'}),
+          headers: _headers(bearer: token),
+        ));
+    if (response.statusCode == 404) return null;
+    final decoded = _ok(response);
+    return NeonSnapshotPull(
+      data: const {},
+      versionId: decoded['versionId'] as String?,
+      hash: decoded['dataHash'] as String?,
+      generation: (decoded['generation'] as num?)?.toInt(),
+      eventSeq: (decoded['eventSeq'] as num?)?.toInt(),
+      updatedAt: DateTime.tryParse('${decoded['updatedAt'] ?? ''}'),
+    );
+  }
+
+  /// Pulls the latest snapshot for [shopId], or null when none exists yet.
+  Future<Map<String, dynamic>?> pullSnapshot(
+          String token, String shopId) async =>
+      (await pullSnapshotRecord(token, shopId))?.data;
+
+  /// Lists recent cloud versions for [shopId] (metadata only, no data),
+  /// newest first — used by the restore-from-cloud picker.
+  Future<List<NeonSnapshotVersion>> listSnapshotVersions(
+      String token, String shopId,
+      {int limit = 50}) async {
+    final response = await _send((client) => client.get(
+          _apiUri('/snapshot/versions').replace(queryParameters: {
+            'shopId': shopId,
+            'limit': '$limit',
+          }),
+          headers: _headers(bearer: token),
+        ));
+    final list = _ok(response)['versions'];
+    if (list is! List) return const [];
+    return [
+      for (final row in list.whereType<Map<String, dynamic>>())
+        NeonSnapshotVersion(
+          id: row['id'] as String,
+          hash: row['dataHash'] as String?,
+          generation: (row['generation'] as num?)?.toInt(),
+          sizeBytes: (row['sizeBytes'] as num?)?.toInt(),
+          createdAt: DateTime.tryParse('${row['createdAt'] ?? ''}'),
+          counts: {
+            for (final e in ((row['recordCounts'] as Map?) ?? {}).entries)
+              e.key.toString(): (e.value as num?)?.toInt() ?? 0,
+          },
+        ),
+    ];
+  }
+
+  /// Pushes a batch of journal events (idempotent by eventId server-side).
+  /// Returns how many were newly accepted vs already known, plus the
+  /// shop's latest event sequence / generation.
+  Future<NeonEventPushResult> pushEvents(
+    String token,
+    String shopId,
+    List<Map<String, dynamic>> events,
+  ) async {
+    final response = await _send((client) => client.post(
+          _apiUri('/events'),
+          headers: _headers(json: true, bearer: token),
+          body: jsonEncode({'shopId': shopId, 'events': events}),
+        ));
+    final decoded = _ok(response);
+    return NeonEventPushResult(
+      accepted: (decoded['accepted'] as num?)?.toInt() ?? 0,
+      duplicates: (decoded['duplicates'] as num?)?.toInt() ?? 0,
+      latestSeq: (decoded['latestSeq'] as num?)?.toInt() ?? 0,
+      generation: (decoded['generation'] as num?)?.toInt() ?? 1,
+    );
+  }
+
+  /// Pulls events after [afterSeq] for the shop’s current generation,
+  /// oldest first. [latestSeq] is the highest sequence in this generation
+  /// (advances the caller’s cursor even across sequence gaps).
+  Future<NeonEventPage> pullEvents(
+    String token,
+    String shopId, {
+    required int afterSeq,
+    int limit = 200,
+  }) async {
+    final response = await _send((client) => client.get(
+          _apiUri('/events').replace(queryParameters: {
+            'shopId': shopId,
+            'afterSeq': '$afterSeq',
+            'limit': '$limit',
+          }),
+          headers: _headers(bearer: token),
+        ));
+    final decoded = _ok(response);
+    final list = decoded['events'];
+    return NeonEventPage(
+      events: [
+        if (list is List)
+          for (final row in list.whereType<Map<String, dynamic>>())
+            NeonEventRecord(
+              seq: (row['seq'] as num?)?.toInt() ??
+                  int.parse('${row['seq'] ?? 0}'),
+              data: row,
+            ),
+      ],
+      latestSeq: (decoded['latestSeq'] as num?)?.toInt() ??
+          int.tryParse('${decoded['latestSeq'] ?? 0}') ??
+          0,
+      oldestSeq: (decoded['oldestSeq'] as num?)?.toInt() ??
+          int.tryParse('${decoded['oldestSeq'] ?? 0}') ??
+          0,
+      generation: (decoded['generation'] as num?)?.toInt() ?? 1,
+    );
+  }
+}
+
+/// One replicated event as pulled from the cloud (raw row; the sync
+/// service converts it to a ShopEvent and skips unknown future types).
+class NeonEventRecord {
+  final int seq;
+  final Map<String, dynamic> data;
+  const NeonEventRecord({required this.seq, required this.data});
+}
+
+class NeonEventPage {
+  final List<NeonEventRecord> events;
+  final int latestSeq;
+
+  /// Oldest event sequence still available server-side (latestSeq + 1
+  /// when none remain). A cursor below this means pruned history was
+  /// skipped and the device must re-bootstrap from a snapshot.
+  final int oldestSeq;
+  final int generation;
+  const NeonEventPage({
+    required this.events,
+    required this.latestSeq,
+    this.oldestSeq = 0,
+    required this.generation,
+  });
+}
+
+class NeonEventPushResult {
+  final int accepted;
+  final int duplicates;
+  final int latestSeq;
+  final int generation;
+  const NeonEventPushResult({
+    required this.accepted,
+    required this.duplicates,
+    required this.latestSeq,
+    required this.generation,
+  });
+}
+
+/// A pulled cloud snapshot plus its version metadata.
+class NeonSnapshotPull {
+  final Map<String, dynamic> data;
+  final String? versionId;
+  final String? hash;
+  final int? generation;
+
+  /// Highest event sequence already reflected in this snapshot (0 when
+  /// the snapshot predates event sync). Devices baseline their event
+  /// cursor here after adopting a snapshot.
+  final int? eventSeq;
+  final DateTime? updatedAt;
+  const NeonSnapshotPull({
+    required this.data,
+    this.versionId,
+    this.hash,
+    this.generation,
+    this.eventSeq,
+    this.updatedAt,
+  });
+}
+
+/// Metadata for one immutable cloud snapshot version.
+class NeonSnapshotVersion {
+  final String id;
+  final String? hash;
+  final int? generation;
+  final int? sizeBytes;
+  final DateTime? createdAt;
+  final Map<String, int> counts;
+  const NeonSnapshotVersion({
+    required this.id,
+    this.hash,
+    this.generation,
+    this.sizeBytes,
+    this.createdAt,
+    this.counts = const {},
+  });
+  int get sales => counts['sales'] ?? 0;
+  int get products => counts['products'] ?? 0;
 }

@@ -4,6 +4,7 @@ import '../models/userrole.dart';
 import '../neon/neon_api.dart';
 import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
+import 'account_screen.dart';
 
 /// Platform administrator shell with separate pages:
 /// Overview (platform/user counts + access audit log), Users
@@ -35,6 +36,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   Map<String, dynamic>? _overview;
   List<Map<String, dynamic>> _users = const [];
+  List<Map<String, dynamic>> _syncHealth = const [];
   bool _loading = true;
   bool _busy = false;
   bool _obscure = true;
@@ -90,10 +92,17 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       final token = await widget.api.fetchToken();
       final overview = await widget.api.adminOverview(token);
       final users = await widget.api.adminListUsers(token);
+      var syncHealth = const <Map<String, dynamic>>[];
+      try {
+        syncHealth = await widget.api.adminSyncHealth(token);
+      } catch (_) {
+        // Backup health is supplementary; keep the overview working.
+      }
       if (!mounted) return;
       setState(() {
         _overview = overview;
         _users = users;
+        _syncHealth = syncHealth;
       });
     } catch (e) {
       if (!mounted) return;
@@ -213,8 +222,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           FilledButton(
             style: suspended
                 ? null
-                : FilledButton.styleFrom(
-                    backgroundColor: DukenyiColors.error),
+                : FilledButton.styleFrom(backgroundColor: DukenyiColors.error),
             onPressed: () => Navigator.pop(dialogContext, true),
             child: Text(suspended ? 'Reactivate' : 'Suspend'),
           ),
@@ -258,8 +266,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               onPressed: () => Navigator.pop(dialogContext, false),
               child: const Text('Cancel')),
           FilledButton(
-            style: FilledButton.styleFrom(
-                backgroundColor: DukenyiColors.error),
+            style: FilledButton.styleFrom(backgroundColor: DukenyiColors.error),
             onPressed: () => Navigator.pop(dialogContext, true),
             child: const Text('Remove access'),
           ),
@@ -284,6 +291,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   String _shopShort(String shopId) =>
       shopId.length > 18 ? '${shopId.substring(0, 15)}…' : shopId;
+
+  String _syncDate(Object? value) {
+    final parsed = DateTime.tryParse(value?.toString() ?? '');
+    return parsed == null ? 'never' : dateLabel(parsed);
+  }
+
+  bool _syncStale(Map<String, dynamic> shop) {
+    final parsed =
+        DateTime.tryParse(shop['snapshotUpdatedAt']?.toString() ?? '');
+    if (parsed == null) return true;
+    return DateTime.now().difference(parsed) > const Duration(days: 14);
+  }
 
   String _createdLabel(Map<String, dynamic> user) {
     final parsed = DateTime.tryParse(user['createdAt']?.toString() ?? '');
@@ -317,8 +336,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           style: const TextStyle(color: DukenyiColors.error)),
       Center(
           child: TextButton(
-              onPressed: _loading ? null : _load,
-              child: const Text('Retry'))),
+              onPressed: _loading ? null : _load, child: const Text('Retry'))),
     ]);
   }
 
@@ -349,15 +367,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         },
                         itemBuilder: (_) => [
                           const PopupMenuItem(
-                              value: 'edit',
-                              child: Text('Edit name / role')),
+                              value: 'edit', child: Text('Edit name / role')),
                           PopupMenuItem(
                               value: 'suspend',
-                              child: Text(
-                                  suspended ? 'Reactivate access' : 'Suspend access')),
+                              child: Text(suspended
+                                  ? 'Reactivate access'
+                                  : 'Suspend access')),
                           const PopupMenuItem(
-                              value: 'delete',
-                              child: Text('Remove access')),
+                              value: 'delete', child: Text('Remove access')),
                         ],
                       )
                     : null,
@@ -368,174 +385,214 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   Widget _buildOverviewPage() {
     final textTheme = Theme.of(context).textTheme;
     final users = (_overview?['users'] as Map<String, dynamic>?) ?? const {};
-    final recentUsers =
-        (_overview?['recentUsers'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ??
-            const <Map<String, dynamic>>[];
-    return ListView(padding: const EdgeInsets.fromLTRB(16, 20, 16, 24), children: [
-      Text('Platform overview', style: textTheme.headlineSmall),
-      const SizedBox(height: 4),
-      Text('Top-level view across all shops on Dukenyi. '
-          'Shop sales data stays private to each shop.',
-          style: textTheme.bodySmall),
-      _errorBanner(),
-      if (_overview != null) ...[
-        const SizedBox(height: 16),
-        Row(children: [
-          Expanded(child: _statCard('Users', '${users['total'] ?? 0}')),
-          const SizedBox(width: 12),
-          Expanded(child: _statCard('Shops', '${_overview!['shops'] ?? 0}')),
-        ]),
-        const SizedBox(height: 10),
-        Row(children: [
-          Expanded(child: _statCard('Owners', '${users['owner'] ?? 0}')),
-          const SizedBox(width: 12),
-          Expanded(
-              child: _statCard('Attendants', '${users['attendant'] ?? 0}')),
-        ]),
-        const SizedBox(height: 20),
-        Text('Recent users', style: textTheme.titleMedium),
-        const SizedBox(height: 8),
-        if (recentUsers.isEmpty)
-          const EmptyState('No users yet.')
-        else
-          for (final u in recentUsers) _userTile(u, showMenu: false),
-        // No shop-data sections: admins see platform details only.
-      ],
-    ]);
+    final recentUsers = (_overview?['recentUsers'] as List<dynamic>?)
+            ?.cast<Map<String, dynamic>>() ??
+        const <Map<String, dynamic>>[];
+    return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+        children: [
+          Text('Platform overview', style: textTheme.headlineSmall),
+          const SizedBox(height: 4),
+          Text(
+              'Top-level view across all shops on Dukenyi. '
+              'Shop sales data stays private to each shop.',
+              style: textTheme.bodySmall),
+          _errorBanner(),
+          if (_overview != null) ...[
+            const SizedBox(height: 16),
+            Row(children: [
+              Expanded(child: _statCard('Users', '${users['total'] ?? 0}')),
+              const SizedBox(width: 12),
+              Expanded(
+                  child: _statCard('Shops', '${_overview!['shops'] ?? 0}')),
+            ]),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(child: _statCard('Owners', '${users['owner'] ?? 0}')),
+              const SizedBox(width: 12),
+              Expanded(
+                  child: _statCard('Attendants', '${users['attendant'] ?? 0}')),
+            ]),
+            const SizedBox(height: 20),
+            Text('Recent users', style: textTheme.titleMedium),
+            const SizedBox(height: 8),
+            if (recentUsers.isEmpty)
+              const EmptyState('No users yet.')
+            else
+              for (final u in recentUsers) _userTile(u, showMenu: false),
+            if (_syncHealth.isNotEmpty) ...[
+              const SizedBox(height: 20),
+              Text('Backup health', style: textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text(
+                  'Last cloud backup per shop — metadata only, never records. '
+                  'Stale means no cloud snapshot in over 14 days.',
+                  style: textTheme.bodySmall),
+              const SizedBox(height: 8),
+              for (final shop in _syncHealth)
+                ShopCard(
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.cloud_outlined),
+                    title: Text('${shop['ownerEmail'] ?? shop['shopId']}'),
+                    subtitle: Text(
+                        'Snapshot ${_syncDate(shop['snapshotUpdatedAt'])} · '
+                        '${shop['versions'] ?? 0} versions · '
+                        '${shop['eventsCurrentGeneration'] ?? 0} events'),
+                    trailing: _syncStale(shop)
+                        ? const BadgeLabel('Stale', color: DukenyiColors.error)
+                        : const BadgeLabel('OK', color: DukenyiColors.primary),
+                  ),
+                ),
+            ],
+            // No shop-record sections: admins see platform details only.
+          ],
+        ]);
   }
 
   Widget _buildUsersPage() {
     final textTheme = Theme.of(context).textTheme;
-    return ListView(padding: const EdgeInsets.fromLTRB(16, 20, 16, 24), children: [
-      Text('Users', style: textTheme.headlineSmall),
-      const SizedBox(height: 4),
-      Text('Everyone with a Dukenyi login, across all shops.',
-          style: textTheme.bodySmall),
-      _errorBanner(),
-      const SizedBox(height: 16),
-      Wrap(spacing: 8, runSpacing: 8, children: [
-        for (final f in [
-          ('all', 'All'),
-          ('owner', 'Owners'),
-          ('attendant', 'Attendants'),
-          ('admin', 'Admins'),
-        ])
-          ChoiceChip(
-            label: Text(f.$2),
-            selected: _roleFilter == f.$1,
-            onSelected: (_) => setState(() => _roleFilter = f.$1),
-          ),
-      ]),
-      const SizedBox(height: 12),
-      SearchField(
-          hint: 'Search name or email',
-          onChanged: (value) => setState(() => _query = value)),
-      const SizedBox(height: 8),
-      if (_loading && _users.isEmpty)
-        const Center(child: CircularProgressIndicator())
-      else if (_filtered.isEmpty)
-        const EmptyState('No users match.')
-      else
-        for (final u in _filtered) _userTile(u),
-    ]);
+    return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+        children: [
+          Text('Users', style: textTheme.headlineSmall),
+          const SizedBox(height: 4),
+          Text('Everyone with a Dukenyi login, across all shops.',
+              style: textTheme.bodySmall),
+          _errorBanner(),
+          const SizedBox(height: 16),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final f in [
+              ('all', 'All'),
+              ('owner', 'Owners'),
+              ('attendant', 'Attendants'),
+              ('admin', 'Admins'),
+            ])
+              ChoiceChip(
+                label: Text(f.$2),
+                selected: _roleFilter == f.$1,
+                onSelected: (_) => setState(() => _roleFilter = f.$1),
+              ),
+          ]),
+          const SizedBox(height: 12),
+          SearchField(
+              hint: 'Search name or email',
+              onChanged: (value) => setState(() => _query = value)),
+          const SizedBox(height: 8),
+          if (_loading && _users.isEmpty)
+            const Center(child: CircularProgressIndicator())
+          else if (_filtered.isEmpty)
+            const EmptyState('No users match.')
+          else
+            for (final u in _filtered) _userTile(u),
+        ]);
   }
 
   Widget _buildOnboardPage() {
     final textTheme = Theme.of(context).textTheme;
-    return ListView(padding: const EdgeInsets.fromLTRB(16, 20, 16, 24), children: [
-      Text('Onboard a new user', style: textTheme.headlineSmall),
-      const SizedBox(height: 4),
-      Text('Owners get a fresh shop automatically. Attendants join an '
-          'existing owner\'s shop.',
-          style: textTheme.bodySmall),
-      _errorBanner(),
-      const SizedBox(height: 16),
-      ShopCard(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          SegmentedButton<UserRole>(
-            segments: const [
-              ButtonSegment(value: UserRole.owner, label: Text('Owner')),
-              ButtonSegment(
-                  value: UserRole.attendant, label: Text('Attendant')),
-            ],
-            selected: {_newRole},
-            onSelectionChanged: (selection) =>
-                setState(() => _newRole = selection.first),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _name,
-            enabled: !_busy,
-            keyboardType: TextInputType.name,
-            decoration: const InputDecoration(
-              labelText: 'Full name',
-              prefixIcon: Icon(Icons.person_outline),
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _email,
-            enabled: !_busy,
-            keyboardType: TextInputType.emailAddress,
-            decoration: const InputDecoration(
-              labelText: 'Email',
-              prefixIcon: Icon(Icons.email_outlined),
-            ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _password,
-            enabled: !_busy,
-            obscureText: _obscure,
-            decoration: InputDecoration(
-              labelText: 'Temporary password',
-              helperText: 'At least 8 characters',
-              prefixIcon: const Icon(Icons.lock_outline),
-              suffixIcon: IconButton(
-                tooltip: _obscure ? 'Show password' : 'Hide password',
-                icon: Icon(
-                    _obscure ? Icons.visibility : Icons.visibility_off),
-                onPressed: () => setState(() => _obscure = !_obscure),
-              ),
-            ),
-          ),
-          if (_newRole == UserRole.attendant) ...[
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              initialValue: _selectedShopId,
-              decoration: const InputDecoration(
-                labelText: 'Owner shop',
-                prefixIcon: Icon(Icons.storefront_outlined),
-              ),
-              items: [
-                for (final o in _owners)
-                  DropdownMenuItem(
-                    value: o['shopId'] as String,
-                    child: Text(
-                      ((o['displayName'] as String?)?.trim().isNotEmpty ==
-                                  true
-                              ? '${o['displayName']} · ${o['email']}'
-                              : '${o['email']}'),
-                      overflow: TextOverflow.ellipsis,
+    return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+        children: [
+          Text('Onboard a new user', style: textTheme.headlineSmall),
+          const SizedBox(height: 4),
+          Text(
+              'Owners get a fresh shop automatically. Attendants join an '
+              'existing owner\'s shop.',
+              style: textTheme.bodySmall),
+          _errorBanner(),
+          const SizedBox(height: 16),
+          ShopCard(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SegmentedButton<UserRole>(
+                    segments: const [
+                      ButtonSegment(
+                          value: UserRole.owner, label: Text('Owner')),
+                      ButtonSegment(
+                          value: UserRole.attendant, label: Text('Attendant')),
+                    ],
+                    selected: {_newRole},
+                    onSelectionChanged: (selection) =>
+                        setState(() => _newRole = selection.first),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _name,
+                    enabled: !_busy,
+                    keyboardType: TextInputType.name,
+                    decoration: const InputDecoration(
+                      labelText: 'Full name',
+                      prefixIcon: Icon(Icons.person_outline),
                     ),
                   ),
-              ],
-              onChanged: (value) => setState(() => _selectedShopId = value),
-            ),
-          ],
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _busy ? null : _createUser,
-            icon: const Icon(Icons.person_add_outlined),
-            label: Text(_busy
-                ? 'Creating…'
-                : _newRole == UserRole.owner
-                    ? 'Create owner account'
-                    : 'Create attendant account'),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _email,
+                    enabled: !_busy,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(
+                      labelText: 'Email',
+                      prefixIcon: Icon(Icons.email_outlined),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _password,
+                    enabled: !_busy,
+                    obscureText: _obscure,
+                    decoration: InputDecoration(
+                      labelText: 'Temporary password',
+                      helperText: 'At least 8 characters',
+                      prefixIcon: const Icon(Icons.lock_outline),
+                      suffixIcon: IconButton(
+                        tooltip: _obscure ? 'Show password' : 'Hide password',
+                        icon: Icon(
+                            _obscure ? Icons.visibility : Icons.visibility_off),
+                        onPressed: () => setState(() => _obscure = !_obscure),
+                      ),
+                    ),
+                  ),
+                  if (_newRole == UserRole.attendant) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: _selectedShopId,
+                      decoration: const InputDecoration(
+                        labelText: 'Owner shop',
+                        prefixIcon: Icon(Icons.storefront_outlined),
+                      ),
+                      items: [
+                        for (final o in _owners)
+                          DropdownMenuItem(
+                            value: o['shopId'] as String,
+                            child: Text(
+                              ((o['displayName'] as String?)
+                                          ?.trim()
+                                          .isNotEmpty ==
+                                      true
+                                  ? '${o['displayName']} · ${o['email']}'
+                                  : '${o['email']}'),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: (value) =>
+                          setState(() => _selectedShopId = value),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _createUser,
+                    icon: const Icon(Icons.person_add_outlined),
+                    label: Text(_busy
+                        ? 'Creating…'
+                        : _newRole == UserRole.owner
+                            ? 'Create owner account'
+                            : 'Create attendant account'),
+                  ),
+                ]),
           ),
-        ]),
-      ),
-    ]);
+        ]);
   }
 
   @override
@@ -548,8 +605,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           children: [
             const Text('Dukenyi Admin',
                 style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
-            Text(widget.session.email,
-                style: const TextStyle(fontSize: 12)),
+            Text(widget.session.email, style: const TextStyle(fontSize: 12)),
           ],
         ),
         actions: [
@@ -559,9 +615,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             onPressed: _loading ? null : _load,
           ),
           IconButton(
-            tooltip: 'Sign out',
-            icon: const Icon(Icons.logout),
-            onPressed: widget.onSignOut,
+            tooltip: 'Account',
+            icon: const Icon(Icons.account_circle_outlined),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => AccountScreen(
+                      session: widget.session,
+                      role: UserRole.admin,
+                      onSignOut: widget.onSignOut,
+                    ))),
           ),
         ],
       ),
@@ -611,9 +672,8 @@ class _EditUserDialog extends StatefulWidget {
 class _EditUserDialogState extends State<_EditUserDialog> {
   late final TextEditingController _name = TextEditingController(
       text: (widget.user['displayName'] as String?) ?? '');
-  late UserRole _role = widget.user['role'] == 'attendant'
-      ? UserRole.attendant
-      : UserRole.owner;
+  late UserRole _role =
+      widget.user['role'] == 'attendant' ? UserRole.attendant : UserRole.owner;
 
   @override
   void dispose() {

@@ -2,13 +2,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/dailysummary.dart';
 import '../models/userrole.dart';
-import '../neon/neon_api.dart';
 import '../repositories/shop_store.dart';
 import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
 import 'attendant_dashboard.dart';
 import 'expenses_screen.dart';
-import 'daily_tools_screen.dart';
 
 class SummaryScreen extends StatefulWidget {
   final ShopStore store;
@@ -16,8 +14,6 @@ class SummaryScreen extends StatefulWidget {
   final VoidCallback? onViewSales;
   final VoidCallback? onViewPos;
   final VoidCallback? onViewStock;
-  final NeonApi? neonApi;
-  final bool showAttendantTools;
   const SummaryScreen({
     super.key,
     required this.store,
@@ -25,8 +21,6 @@ class SummaryScreen extends StatefulWidget {
     this.onViewSales,
     this.onViewPos,
     this.onViewStock,
-    this.neonApi,
-    this.showAttendantTools = false,
   });
   @override
   State<SummaryScreen> createState() => _SummaryScreenState();
@@ -132,18 +126,6 @@ class _SummaryScreenState extends State<SummaryScreen> {
               child: OutlinedButton(
                   onPressed: showExpenses,
                   child: const Text('Expenses', maxLines: 1))),
-          const SizedBox(width: 8),
-          Expanded(
-              child: OutlinedButton(
-                  onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                          builder: (_) => DailyToolsScreen(
-                                store: widget.store,
-                                neonApi: widget.neonApi,
-                                showAttendantTools:
-                                    widget.showAttendantTools,
-                              ))),
-                  child: const Text('Shop tools', maxLines: 1))),
         ]),
         const SizedBox(height: 16),
         SegmentedButton<SummaryPeriod>(

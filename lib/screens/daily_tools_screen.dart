@@ -1,13 +1,18 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../data/backup_status_store.dart';
 import '../data/shop_backup.dart';
+import '../data/shop_csv.dart';
 import '../models/product.dart';
 import '../models/userrole.dart';
 import '../neon/neon_api.dart';
+import '../repositories/persistent_shop_store.dart';
 import '../repositories/shop_store.dart';
+import '../sync/shop_sync_service.dart';
 import '../updater/update_dialog.dart';
 import '../updater/updater_config.dart';
 import '../widgets/common.dart';
@@ -20,11 +25,17 @@ DateTime _date(DateTime d) => DateTime(d.year, d.month, d.day);
 class DailyToolsScreen extends StatelessWidget {
   final ShopStore store;
   final NeonApi? neonApi;
+  final ShopSyncService? syncService;
+  final String? shopId;
+  final bool demoData;
   final bool showAttendantTools;
   const DailyToolsScreen(
       {super.key,
       required this.store,
       this.neonApi,
+      this.syncService,
+      this.shopId,
+      this.demoData = false,
       this.showAttendantTools = false});
 
   @override
@@ -37,8 +48,7 @@ class DailyToolsScreen extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.person_add_outlined),
               title: const Text('Attendant accounts'),
-              subtitle:
-                  const Text('Create and manage attendant logins'),
+              subtitle: const Text('Create and manage attendant logins'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
                   builder: (_) => AttendantAccountsScreen(api: neonApi!))),
@@ -49,8 +59,7 @@ class DailyToolsScreen extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.system_update_outlined),
               title: const Text('Check for updates'),
-              subtitle:
-                  const Text('Get the latest version from GitHub'),
+              subtitle: const Text('Get the latest version from GitHub'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => checkForUpdatesManually(context),
             )),
@@ -83,7 +92,12 @@ class DailyToolsScreen extends StatelessWidget {
               Icons.save_alt,
               'Backup and restore',
               'Save or recover shop records',
-              BackupScreen(store: store)
+              BackupScreen(
+                store: store,
+                syncService: syncService,
+                shopId: shopId,
+                demoData: demoData,
+              )
             ),
           ])
             ShopCard(
@@ -544,25 +558,254 @@ class _ProductPerformanceScreenState extends State<ProductPerformanceScreen> {
 
 class BackupScreen extends StatefulWidget {
   final ShopStore store;
-  const BackupScreen({super.key, required this.store});
+  final ShopSyncService? syncService;
+  final String? shopId;
+  final bool demoData;
+  const BackupScreen({
+    super.key,
+    required this.store,
+    this.syncService,
+    this.shopId,
+    this.demoData = false,
+  });
   @override
   State<BackupScreen> createState() => _BackupScreenState();
 }
 
 class _BackupScreenState extends State<BackupScreen> {
   bool busy = false;
+  List<LocalBackupInfo> _localBackups = const [];
+  List<NeonSnapshotVersion>? _cloudVersions;
+  bool _cloudLoadFailed = false;
+  BackupStatus _prefs = const BackupStatus();
+
+  PersistentShopStore? get _persistent => widget.store is PersistentShopStore
+      ? widget.store as PersistentShopStore
+      : null;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.syncService?.addListener(_onSyncChanged);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    widget.syncService?.removeListener(_onSyncChanged);
+    super.dispose();
+  }
+
+  void _onSyncChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _load() async {
+    final prefs = await BackupStatusStore.get(shopId: widget.shopId);
+    final local = _persistent == null
+        ? const <LocalBackupInfo>[]
+        : await _persistent!.listLocalBackups();
+    List<NeonSnapshotVersion>? cloud;
+    var cloudFailed = false;
+    if (widget.syncService != null) {
+      try {
+        cloud = await widget.syncService!.listCloudVersions(limit: 200);
+      } catch (_) {
+        cloudFailed = true;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _prefs = prefs;
+      _localBackups = local;
+      _cloudVersions = cloud;
+      _cloudLoadFailed = cloudFailed;
+    });
+  }
+
+  String _when(DateTime? d) {
+    if (d == null) return 'Never';
+    final hh = d.hour.toString().padLeft(2, '0');
+    final mm = d.minute.toString().padLeft(2, '0');
+    return '${_day(d)} $hh:$mm';
+  }
+
+  String get _kind => widget.demoData ? 'demo' : 'live';
+
+  Future<void> backupPhone() async {
+    final persistent = _persistent;
+    if (persistent == null || busy) return;
+    setState(() => busy = true);
+    try {
+      await persistent.createLocalBackup(reason: 'manual');
+      await _load();
+      if (mounted) showMessage(context, 'Backup saved on this phone.');
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not save the phone backup.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> backupCloud() async {
+    final sync = widget.syncService;
+    if (sync == null || busy) return;
+    setState(() => busy = true);
+    try {
+      final status =
+          await sync.syncNow(forceSnapshot: true, manualSnapshot: true);
+      await _load();
+      if (!mounted) return;
+      showMessage(
+          context,
+          status.isSynced
+              ? 'Cloud backup is up to date.'
+              : (status.message ?? 'Cloud backup is waiting.'));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> exportCsv() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final day = _date(DateTime.now()).toIso8601String().substring(0, 10);
+      final file = await FilePicker.saveFile(
+          fileName: 'dukenyi-$_kind-sales-$day.csv',
+          bytes: utf8.encode(salesLedgerCsv(widget.store.exportSnapshot())),
+          mimeType: 'text/csv');
+      if (mounted && file != null) {
+        showMessage(context, 'Sales spreadsheet saved.');
+      }
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not save the spreadsheet.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> exportExpensesCsv() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final day = _date(DateTime.now()).toIso8601String().substring(0, 10);
+      final file = await FilePicker.saveFile(
+          fileName: 'dukenyi-$_kind-expenses-$day.csv',
+          bytes: utf8.encode(expensesCsv(widget.store.exportSnapshot())),
+          mimeType: 'text/csv');
+      if (mounted && file != null) {
+        showMessage(context, 'Expenses spreadsheet saved.');
+      }
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not save the spreadsheet.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  /// After a manual restore on this device, publish the restored records
+  /// as a replacement generation so other devices adopt them instead of
+  /// resurrecting pre-restore records. Best-effort: owners only (the
+  /// server rejects attendant replacements), and the local restore has
+  /// already succeeded if publishing fails.
+  Future<void> _publishRestored() async {
+    final sync = widget.syncService;
+    if (sync == null) return;
+    try {
+      await sync.publishReplacement();
+    } catch (_) {}
+  }
+
+  Future<bool> _confirm({
+    required String title,
+    required String content,
+    String action = 'Restore',
+  }) async {
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+              title: Text(title),
+              content: Text(content),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Cancel')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: Text(action)),
+              ],
+            ));
+    return confirmed == true;
+  }
 
   Future<void> export() async {
     setState(() => busy = true);
     try {
+      final day = _date(DateTime.now()).toIso8601String().substring(0, 10);
       final file = await FilePicker.saveFile(
-          fileName:
-              'dukenyi-${_date(DateTime.now()).toIso8601String().substring(0, 10)}.json',
-          bytes: ShopBackup.encode(widget.store.exportSnapshot()),
+          fileName: 'dukenyi-$_kind-$day.json',
+          bytes: ShopBackup.encode(
+            widget.store.exportSnapshot(),
+            shopId: widget.shopId,
+            sourceDatabase: _kind,
+          ),
           mimeType: 'application/json');
+      if (file != null) {
+        await BackupStatusStore.recordExport(DateTime.now());
+        await _load();
+      }
       if (mounted && file != null) showMessage(context, 'Backup saved.');
     } catch (_) {
       if (mounted) showMessage(context, 'Could not save the backup.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> restoreLocal(LocalBackupInfo backup) async {
+    final persistent = _persistent;
+    if (persistent == null || busy) return;
+    final confirmed = await _confirm(
+      title: 'Restore this phone backup?',
+      content: 'Taken ${_when(backup.createdAt)} (${backup.reason}) with '
+          '${backup.products} products and ${backup.sales} sales. '
+          'Current records are backed up first, then replaced.',
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => busy = true);
+    try {
+      await persistent.restoreLocalBackup(backup.key);
+      await _publishRestored();
+      await _load();
+      if (mounted) showMessage(context, 'Shop records restored.');
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not restore that backup.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> restoreCloud(NeonSnapshotVersion version) async {
+    final sync = widget.syncService;
+    if (sync == null || busy) return;
+    final confirmed = await _confirm(
+      title: 'Restore this cloud backup?',
+      content: 'Taken ${_when(version.createdAt)} with '
+          '${version.products} products and ${version.sales} sales. '
+          'Current records are backed up on this phone first. Other '
+          'devices will adopt the restored records at their next sync.',
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => busy = true);
+    try {
+      await sync.restoreCloudVersion(version.id);
+      await _load();
+      if (mounted) showMessage(context, 'Shop records restored from cloud.');
+    } on FormatException catch (e) {
+      if (mounted) showMessage(context, e.message);
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not restore that cloud backup.');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -574,28 +817,45 @@ class _BackupScreenState extends State<BackupScreen> {
       final file = await FilePicker.pickFile(
           type: FileType.custom, allowedExtensions: ['json']);
       if (file == null || !mounted) return;
-      final snapshot = ShopBackup.decode(await file.readAsBytes());
+      final decoded = ShopBackup.decodeWithInfo(await file.readAsBytes());
+      final snapshot = decoded.snapshot;
       if (!mounted) return;
-      final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-                title: const Text('Replace shop records?'),
-                content: Text(
-                    'This backup contains ${snapshot.products.length} products and ${snapshot.sales.length} sales. '
-                    'Restoring replaces all current records in this shop. Save a backup first if you need them.'),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(context, false),
-                      child: const Text('Cancel')),
-                  FilledButton(
-                      onPressed: () => Navigator.pop(context, true),
-                      child: const Text('Restore')),
-                ],
-              ));
-      if (confirmed != true || !mounted) return;
+      final warnings = <String>[
+        if (decoded.info.shopId != null &&
+            widget.shopId != null &&
+            decoded.info.shopId != widget.shopId)
+          'Warning: this backup belongs to a different shop.',
+        if (decoded.info.sourceDatabase != null &&
+            decoded.info.sourceDatabase != _kind)
+          'Warning: this is a ${decoded.info.sourceDatabase} backup, but '
+              'you are using $_kind data.',
+        if (decoded.info.legacyWithoutExpenses)
+          'Warning: this is a very old backup format that has no expense '
+              'records. Expenses from that time cannot be restored from '
+              'this file.',
+      ];
+      final warningsText = warnings.isEmpty ? '' : '\n\n${warnings.join('\n')}';
+      final confirmed = await _confirm(
+          title: 'Replace shop records?',
+          content:
+              'This backup contains ${snapshot.products.length} products and '
+              '${snapshot.sales.length} sales'
+              '${decoded.info.createdAt == null ? '' : ', taken ${_when(decoded.info.createdAt)}'}. '
+              'Restoring replaces all current records in this shop. A backup '
+              'of the current records is saved on this phone first.'
+              '$warningsText');
+      if (!confirmed || !mounted) return;
+      await _persistent?.createLocalBackup(reason: 'pre-restore');
+      if (!mounted) return;
       widget.store.restoreSnapshot(snapshot);
       final saved = await persistChanges(context, widget.store);
-      if (mounted && saved) showMessage(context, 'Shop records restored.');
+      if (mounted && saved) {
+        await _publishRestored();
+        await _load();
+        if (mounted) showMessage(context, 'Shop records restored.');
+      }
+    } on FormatException catch (e) {
+      if (mounted) showMessage(context, e.message);
     } catch (_) {
       if (mounted) showMessage(context, 'Could not read a valid shop backup.');
     } finally {
@@ -603,22 +863,197 @@ class _BackupScreenState extends State<BackupScreen> {
     }
   }
 
+  /// Cloud versions grouped by month (newest first) so an owner can find
+  /// “the backup from last March” without scrolling years of dailies.
+  List<MapEntry<String, List<NeonSnapshotVersion>>> _groupCloudVersions(
+      List<NeonSnapshotVersion> versions) {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    final groups = <String, List<NeonSnapshotVersion>>{};
+    for (final v in versions) {
+      final at = v.createdAt;
+      final label =
+          at == null ? 'Unknown date' : '${months[at.month - 1]} ${at.year}';
+      groups.putIfAbsent(label, () => []).add(v);
+    }
+    return groups.entries.toList();
+  }
+
+  Widget _cloudVersionTile(NeonSnapshotVersion v) => ShopCard(
+          child: ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.cloud_outlined),
+        title: Text(
+            '${_when(v.createdAt)}${v.generation == null ? '' : ' · generation ${v.generation}'}'),
+        subtitle: Text('${v.products} products · ${v.sales} sales'),
+        trailing: TextButton(
+          onPressed: busy ? null : () => restoreCloud(v),
+          child: const Text('Restore'),
+        ),
+      ));
+
+  Widget _statusTile(IconData icon, String title, String subtitle,
+      {bool warn = false}) {
+    final scheme = Theme.of(context).colorScheme;
+    return ShopCard(
+        child: ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(icon),
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing: Icon(
+        warn ? Icons.warning_amber_outlined : Icons.check_circle_outline,
+        color: warn ? scheme.error : scheme.primary,
+      ),
+    ));
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Backup and restore')),
-        body: ListView(padding: const EdgeInsets.all(16), children: [
-          const Text(
-              'Save a copy of products, sales, expenses, stock movements, counts and closings. Keep the file somewhere you can find it.'),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-              onPressed: busy ? null : export,
-              icon: const Icon(Icons.download),
-              label: const Text('Export backup')),
-          const SizedBox(height: 12),
-          OutlinedButton.icon(
-              onPressed: busy ? null : restore,
-              icon: const Icon(Icons.upload_file),
-              label: const Text('Restore from backup')),
-        ]),
-      );
+  Widget build(BuildContext context) {
+    final syncStatus = widget.syncService?.status;
+    final localAt = _localBackups.isEmpty
+        ? _prefs.lastLocalBackupAt
+        : _localBackups.first.createdAt;
+    final cloudAt = syncStatus?.lastPushAt ?? _prefs.lastCloudPushAt;
+    final exportAt = _prefs.lastExportAt;
+    final exportStale = exportAt == null ||
+        DateTime.now().difference(exportAt) > const Duration(days: 30);
+    final cloudSubtitle = syncStatus?.state == ShopSyncState.error
+        ? (syncStatus!.message ?? 'Waiting to back up')
+        : _when(cloudAt);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Backup and restore')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        const Text('Your shop records live on this phone first. Backups below '
+            'protect them if the phone, the app, or the cloud copy fails. '
+            'Keep an exported file somewhere you own — and keep it private: '
+            'anyone who gets an exported backup file can read your shop '
+            'records.'),
+        const SizedBox(height: 16),
+        Text('Protection status',
+            style: Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height: 8),
+        _statusTile(
+          Icons.phone_android_outlined,
+          'This phone',
+          localAt == null
+              ? 'No phone backup yet — tap Back up now below'
+              : 'Last backup ${_when(localAt)}',
+          warn: localAt == null,
+        ),
+        const SizedBox(height: 8),
+        _statusTile(
+          Icons.cloud_outlined,
+          'Cloud backup',
+          widget.syncService == null
+              ? 'Not signed in — sign in to enable'
+              : 'Last backed up $cloudSubtitle',
+          warn: widget.syncService != null &&
+              (cloudAt == null || syncStatus?.state == ShopSyncState.error),
+        ),
+        const SizedBox(height: 8),
+        _statusTile(
+          Icons.folder_outlined,
+          'Your own file',
+          exportAt == null
+              ? 'No export yet — save one to Downloads or Drive'
+              : exportStale
+                  ? 'Last exported ${_when(exportAt)} — export again this month'
+                  : 'Last exported ${_when(exportAt)}',
+          warn: exportStale,
+        ),
+        const SizedBox(height: 16),
+        FilledButton.icon(
+            onPressed: (busy || _persistent == null) ? null : backupPhone,
+            icon: const Icon(Icons.save_outlined),
+            label: const Text('Back up now (this phone)')),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+            onPressed:
+                (busy || widget.syncService == null) ? null : backupCloud,
+            icon: const Icon(Icons.cloud_upload_outlined),
+            label: const Text('Back up to cloud now')),
+        const SizedBox(height: 12),
+        FilledButton.icon(
+            onPressed: busy ? null : export,
+            icon: const Icon(Icons.download),
+            label: const Text('Export backup file')),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+            onPressed: busy ? null : exportCsv,
+            icon: const Icon(Icons.table_chart_outlined),
+            label: const Text('Export sales spreadsheet (CSV)')),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+            onPressed: busy ? null : exportExpensesCsv,
+            icon: const Icon(Icons.table_chart_outlined),
+            label: const Text('Export expenses spreadsheet (CSV)')),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+            onPressed: busy ? null : restore,
+            icon: const Icon(Icons.upload_file),
+            label: const Text('Restore from backup file')),
+        if (_persistent != null) ...[
+          const SizedBox(height: 24),
+          Text('Phone backups', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          if (_localBackups.isEmpty)
+            const Text('No phone backups yet.')
+          else
+            for (final b in _localBackups)
+              ShopCard(
+                  child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.history_outlined),
+                title: Text('${_when(b.createdAt)} · ${b.reason}'),
+                subtitle: Text('${b.products} products · ${b.sales} sales'),
+                trailing: TextButton(
+                  onPressed: busy ? null : () => restoreLocal(b),
+                  child: const Text('Restore'),
+                ),
+              )),
+        ],
+        if (widget.syncService != null) ...[
+          const SizedBox(height: 24),
+          Text('Cloud backups', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          if (_cloudLoadFailed)
+            const Text(
+                'Could not load cloud backups. Check your connection and reopen this screen.')
+          else if (_cloudVersions == null)
+            const Text('Loading cloud backups…')
+          else if (_cloudVersions!.isEmpty)
+            const Text('No cloud backups yet. Tap Back up to cloud now.')
+          else ...[
+            for (final group in _groupCloudVersions(_cloudVersions!)) ...[
+              Padding(
+                padding: const EdgeInsets.only(top: 12, bottom: 4),
+                child: Text(group.key,
+                    style: Theme.of(context).textTheme.titleSmall),
+              ),
+              for (final v in group.value) _cloudVersionTile(v),
+            ],
+            if (_cloudVersions!.length >= 200)
+              const Padding(
+                padding: EdgeInsets.only(top: 12),
+                child: Text('Showing the newest 200 cloud backups.'),
+              ),
+          ],
+        ],
+      ]),
+    );
+  }
 }

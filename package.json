@@ -2,9 +2,12 @@
   "scripts": {
     "build": "tsc --noEmit -p tsconfig.json",
     "dev": "neon dev",
-    "db:migrate": "node --env-file=.env.local scripts/apply-schema.mjs"
+    "db:migrate": "node --env-file=.env.local scripts/apply-schema.mjs",
+    "backup:dump": "node --env-file=.env.local scripts/backup-dump.mjs",
+    "backup:check": "node --env-file=.env.local scripts/restore-dump.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1195.0",
     "@neon/config": "^1.18.1",
     "@neon/env": "^2.1.30",
     "@neon/functions": "^0.11.0",

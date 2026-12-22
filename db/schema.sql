@@ -1,13 +1,63 @@
 -- Dukenyi snapshot storage on Neon Postgres.
--- The Flutter app keeps working offline-first (Sembast locally); this table
--- holds the latest shop snapshot pushed by an authenticated client through
--- the Neon Function API. One row per shop.
+-- The Flutter app keeps working offline-first (Sembast locally); these
+-- tables hold versioned cloud backups pushed by authenticated clients
+-- through the Neon Function API. shop_snapshot_versions is append-only
+-- (one immutable row per push, retained per the Function's pruning
+-- policy); shop_snapshots is just a pointer to the latest version.
 create table if not exists public.shop_snapshots (
   shop_id text primary key,
   data jsonb not null,
   updated_by text not null,
   updated_at timestamptz not null default now()
 );
+
+alter table public.shop_snapshots
+  add column if not exists generation int not null default 1;
+alter table public.shop_snapshots
+  add column if not exists latest_version_id text;
+
+create table if not exists public.shop_snapshot_versions (
+  id text primary key,
+  shop_id text not null,
+  data jsonb not null,
+  data_hash text not null,
+  generation int not null default 1,
+  schema_version int,
+  record_counts jsonb not null default '{}'::jsonb,
+  size_bytes bigint not null default 0,
+  created_by text not null,
+  device_id text,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists shop_snapshot_versions_shop_created_idx
+  on public.shop_snapshot_versions (shop_id, created_at desc);
+
+alter table public.shop_snapshots
+  add column if not exists event_seq bigint not null default 0;
+alter table public.shop_snapshots
+  add column if not exists data_hash text;
+
+-- Append-only replicated shop events (Phase 1 event sync). One row per
+-- client-journaled mutation; seq is a global Postgres sequence giving a
+-- total order per shop within a generation. Events from a replaced
+-- (restored) generation are superseded, never replayed.
+create table if not exists public.shop_events (
+  seq bigint generated always as identity,
+  event_id text primary key,
+  shop_id text not null,
+  generation int not null default 1,
+  type text not null,
+  entity_id text not null,
+  payload jsonb not null,
+  device_id text,
+  actor_id text not null,
+  client_created_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists shop_events_shop_gen_seq_idx
+  on public.shop_events (shop_id, generation, seq);
 
 -- App-level profiles linked to Neon Auth users (JWT `sub` = user_id).
 -- role is authoritative for the Flutter UI gate: 'owner' gets the full
