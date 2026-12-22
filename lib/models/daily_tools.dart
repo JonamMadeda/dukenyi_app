@@ -37,6 +37,10 @@ class StockCountRecord {
   final String id;
   final DateTime date;
   final List<CountLine> lines;
+  final String actorRole;
   const StockCountRecord(
-      {required this.id, required this.date, required this.lines});
+      {required this.id,
+      required this.date,
+      required this.lines,
+      this.actorRole = 'unknown'});
 }

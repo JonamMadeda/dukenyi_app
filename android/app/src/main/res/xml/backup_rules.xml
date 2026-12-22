@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android Auto Backup (pre-API 31): include the app "files" directory,
-     which holds the Sembast shop database and its rotating backups under
-     getFilesDir() (path_provider's application support directory on
-     Android). Exclude SharedPreferences, which contains the Neon session
-     cookie and sync bookkeeping (last cloud hash / device id). -->
+<!-- Android Auto Backup (pre-API 31): include only the app "files" directory,
+     which holds the Sembast shop database and its rotating backups. This
+     inclusion whitelist leaves SharedPreferences (session and sync state)
+     out of the backup. -->
 <full-backup-content>
     <include domain="file" path="." />
-    <exclude domain="sharedpref" path="." />
 </full-backup-content>

@@ -22,12 +22,14 @@ class NeonSession {
   final String? displayName;
   final UserRole role;
   final String shopId;
+  final bool isDeveloper;
   const NeonSession({
     required this.userId,
     required this.email,
     this.displayName,
     required this.role,
     required this.shopId,
+    this.isDeveloper = false,
   });
 
   factory NeonSession.fromProfile(Map<String, dynamic> profile) => NeonSession(
@@ -40,6 +42,7 @@ class NeonSession {
           _ => UserRole.owner,
         },
         shopId: profile['shopId'] as String,
+        isDeveloper: profile['isDeveloper'] == true,
       );
 
   Map<String, dynamic> toJson() => {
@@ -48,6 +51,7 @@ class NeonSession {
         'displayName': displayName,
         'role': role.name,
         'shopId': shopId,
+        'isDeveloper': isDeveloper,
       };
 
   factory NeonSession.fromJson(Map<String, dynamic> json) =>

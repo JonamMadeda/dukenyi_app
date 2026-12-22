@@ -4,13 +4,16 @@ class SaleItem {
   final int quantity;
   final int buyingPriceAtSale;
   final int sellingPriceAtSale;
+  final int discountAmount;
   const SaleItem({
     required this.productId,
     required this.productName,
     required this.quantity,
     required this.buyingPriceAtSale,
     required this.sellingPriceAtSale,
+    this.discountAmount = 0,
   });
-  int get total => quantity * sellingPriceAtSale;
-  int get profit => quantity * (sellingPriceAtSale - buyingPriceAtSale);
+  int get grossTotal => quantity * sellingPriceAtSale;
+  int get total => grossTotal - discountAmount;
+  int get profit => total - quantity * buyingPriceAtSale;
 }

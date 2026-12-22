@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../data/backup_status_store.dart';
 import '../data/shop_backup.dart';
 import '../data/shop_csv.dart';
+import '../data/shop_export_archive.dart';
 import '../models/product.dart';
 import '../models/userrole.dart';
 import '../neon/neon_api.dart';
@@ -124,39 +124,56 @@ class RestockChecklistScreen extends StatefulWidget {
 class _RestockChecklistScreenState extends State<RestockChecklistScreen> {
   late final List<Product> products;
   final quantities = <String, TextEditingController>{};
+  final supplier = TextEditingController();
   final selected = <String>{};
-  bool recorded = false;
+  DateTime? expectedAt;
+  bool orderRecorded = false;
   bool busy = false;
 
   @override
   void initState() {
     super.initState();
-    products = widget.store.products.where((p) => p.isLowStock).toList()
+    final incoming = <String, int>{};
+    for (final order in widget.store.purchaseOrders.where((o) => o.isOpen)) {
+      incoming.update(
+        order.productId,
+        (value) => value + order.outstandingQuantity,
+        ifAbsent: () => order.outstandingQuantity,
+      );
+    }
+    products = widget.store.products
+        .where((p) =>
+            p.isLowStock &&
+            p.quantity + (incoming[p.id] ?? 0) <= p.lowStockThreshold)
+        .toList()
       ..sort((a, b) => a.quantity.compareTo(b.quantity));
     for (final p in products) {
       quantities[p.id] = TextEditingController(
-          text: '${math.max(1, 2 * p.lowStockThreshold - p.quantity)}');
+          text: '${p.reorderTarget - p.quantity - (incoming[p.id] ?? 0)}');
       selected.add(p.id);
     }
   }
 
   @override
   void dispose() {
+    supplier.dispose();
     for (final c in quantities.values) {
       c.dispose();
     }
     super.dispose();
   }
 
-  Future<void> save() async {
+  Future<void> createOrders() async {
     if (busy) return;
-    if (!recorded) {
+    if (!orderRecorded) {
       final amounts = {
         for (final id in selected)
           id: int.tryParse(quantities[id]!.text.trim()) ?? 0
       };
-      if (amounts.isEmpty || amounts.values.any((n) => n <= 0)) {
-        showMessage(context, 'Select items and enter positive quantities.');
+      if (supplier.text.trim().isEmpty ||
+          amounts.isEmpty ||
+          amounts.values.any((n) => n <= 0)) {
+        showMessage(context, 'Enter a supplier and positive order quantities.');
         return;
       }
       final current = {for (final p in widget.store.products) p.id: p};
@@ -165,18 +182,21 @@ class _RestockChecklistScreenState extends State<RestockChecklistScreen> {
         return;
       }
       for (final entry in amounts.entries) {
-        widget.store.recordRestock(
-            entry.key, entry.value, current[entry.key]!.buyingPrice);
+        widget.store.createPurchaseOrder(
+          entry.key,
+          supplier.text,
+          entry.value,
+          current[entry.key]!.buyingPrice,
+          expectedAt: expectedAt,
+        );
       }
-      recorded = true;
+      orderRecorded = true;
     }
     setState(() => busy = true);
     final saved = await persistChanges(context, widget.store);
     if (!mounted) return;
     setState(() => busy = false);
-    if (saved) {
-      Navigator.of(context).pop();
-    }
+    if (saved) Navigator.of(context).pop();
   }
 
   @override
@@ -184,7 +204,7 @@ class _RestockChecklistScreenState extends State<RestockChecklistScreen> {
         appBar: AppBar(title: const Text('Restock checklist')),
         body: ListView(padding: const EdgeInsets.all(16), children: [
           const Text(
-              'Suggested quantities bring stock toward twice its low-stock level. Edit quantities to match the delivery.'),
+              'Suggestions fill the gap to each target after existing orders. Creating an order does not increase on-hand stock; record deliveries from Purchase Orders as goods arrive.'),
           const SizedBox(height: 12),
           if (products.isEmpty)
             const EmptyState('No products need restocking.'),
@@ -194,7 +214,7 @@ class _RestockChecklistScreenState extends State<RestockChecklistScreen> {
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 value: selected.contains(p.id),
-                onChanged: recorded
+                onChanged: orderRecorded
                     ? null
                     : (v) => setState(() {
                           if (v == true) {
@@ -209,10 +229,11 @@ class _RestockChecklistScreenState extends State<RestockChecklistScreen> {
               ),
               TextField(
                 controller: quantities[p.id],
-                enabled: !recorded && selected.contains(p.id),
+                enabled: !orderRecorded && selected.contains(p.id),
                 keyboardType: TextInputType.number,
-                decoration:
-                    const InputDecoration(labelText: 'Delivered quantity'),
+                decoration: const InputDecoration(
+                  labelText: 'Quantity to order',
+                ),
               ),
             ])),
         ]),
@@ -221,10 +242,46 @@ class _RestockChecklistScreenState extends State<RestockChecklistScreen> {
             : SafeArea(
                 child: Padding(
                     padding: const EdgeInsets.all(12),
-                    child: FilledButton(
-                      onPressed: busy ? null : save,
-                      child: Text(
-                          recorded ? 'Retry saving' : 'Record delivered stock'),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextButton.icon(
+                          onPressed: !orderRecorded
+                              ? () async {
+                                  final today = DateTime.now();
+                                  final date = await showDatePicker(
+                                    context: context,
+                                    initialDate: expectedAt ??
+                                        today.add(const Duration(days: 7)),
+                                    firstDate: DateTime(
+                                        today.year, today.month, today.day),
+                                    lastDate: DateTime(today.year + 5),
+                                  );
+                                  if (date != null && mounted) {
+                                    setState(() => expectedAt = date);
+                                  }
+                                }
+                              : null,
+                          icon: const Icon(Icons.event_outlined),
+                          label: Text(expectedAt == null
+                              ? 'Set expected delivery date'
+                              : 'Expected ${_day(expectedAt!)}'),
+                        ),
+                        TextField(
+                          controller: supplier,
+                          enabled: !orderRecorded,
+                          decoration: const InputDecoration(
+                            labelText: 'Supplier (for purchase order)',
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        FilledButton(
+                          onPressed: busy ? null : createOrders,
+                          child: Text(orderRecorded
+                              ? 'Retry order save'
+                              : 'Create purchase order'),
+                        ),
+                      ],
                     )),
               ),
       );
@@ -335,7 +392,7 @@ class _StockCountScreenState extends State<StockCountScreen> {
             ShopCard(
                 child: ExpansionTile(
               title: Text(_day(c.date)),
-              subtitle: Text('${c.lines.length} products'),
+              subtitle: Text('${c.lines.length} products · ${c.actorRole}'),
               children: [
                 for (final l in c.lines)
                   ListTile(
@@ -416,6 +473,14 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> {
         m += s.total;
       }
     }
+    for (final saleReturn
+        in widget.store.saleReturns.where((r) => _date(r.createdAt) == day)) {
+      if (saleReturn.refundMethod == PaymentMethod.cash) {
+        c -= saleReturn.refundTotal;
+      } else {
+        m -= saleReturn.refundTotal;
+      }
+    }
     return (c, m);
   }
 
@@ -450,7 +515,7 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> {
             label: Text(_day(day))),
         const SizedBox(height: 12),
         const Text(
-            'Enter the collections actually received for the day. Expected amounts use recorded sales.'),
+            'Enter the collections actually received for the day. Expected amounts use recorded sales less recorded refunds; they exclude any opening cash float.'),
         const SizedBox(height: 12),
         for (final entry in [(cash, 'Cash', c), (mpesa, 'M-Pesa', m)])
           ShopCard(
@@ -514,6 +579,21 @@ class _ProductPerformanceScreenState extends State<ProductPerformanceScreen> {
             ifAbsent: () => item.quantity);
         revenue.update(item.productId, (v) => v + item.total,
             ifAbsent: () => item.total);
+      }
+    }
+    for (final saleReturn in widget.store.saleReturns
+        .where((r) => !r.createdAt.isBefore(start))) {
+      for (final item in saleReturn.items) {
+        units.update(
+          item.productId,
+          (value) => value - item.quantity,
+          ifAbsent: () => -item.quantity,
+        );
+        revenue.update(
+          item.productId,
+          (value) => value - item.refundAmount,
+          ifAbsent: () => -item.refundAmount,
+        );
       }
     }
     final products = widget.store.products.toList();
@@ -699,6 +779,37 @@ class _BackupScreenState extends State<BackupScreen> {
       }
     } catch (_) {
       if (mounted) showMessage(context, 'Could not save the spreadsheet.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> exportAllData() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final day = _date(DateTime.now()).toIso8601String().substring(0, 10);
+      final snapshot = widget.store.exportSnapshot();
+      final backupBytes = ShopBackup.encode(
+        snapshot,
+        shopId: widget.shopId,
+        sourceDatabase: _kind,
+      );
+      final bytes = shopDataExportArchive(snapshot, backupBytes: backupBytes);
+      final file = await FilePicker.saveFile(
+        fileName: 'dukenyi-$_kind-all-data-$day.zip',
+        bytes: bytes,
+        mimeType: 'application/zip',
+      );
+      if (file != null) {
+        await BackupStatusStore.recordExport(DateTime.now());
+        await _load();
+      }
+      if (mounted && file != null) {
+        showMessage(context, 'Complete data archive saved.');
+      }
+    } catch (_) {
+      if (mounted) showMessage(context, 'Could not export the data archive.');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -991,6 +1102,19 @@ class _BackupScreenState extends State<BackupScreen> {
             onPressed: busy ? null : export,
             icon: const Icon(Icons.download),
             label: const Text('Export backup file')),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+            onPressed: busy ? null : exportAllData,
+            icon: const Icon(Icons.folder_zip_outlined),
+            label: const Text('Export all shop data (ZIP)')),
+        const SizedBox(height: 4),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 8),
+          child: Text(
+            'Includes a restorable JSON backup and spreadsheets for all shop records. '
+            'The files are readable, so keep the archive private.',
+          ),
+        ),
         const SizedBox(height: 12),
         OutlinedButton.icon(
             onPressed: busy ? null : exportCsv,

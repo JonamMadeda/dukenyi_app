@@ -3,7 +3,9 @@ import 'package:flutter/foundation.dart';
 import '../models/product.dart';
 import '../models/sale.dart';
 import '../models/saleitem.dart';
+import '../models/sale_return.dart';
 import '../models/restock.dart';
+import '../models/purchase_order.dart';
 import '../models/userrole.dart';
 import '../models/dailysummary.dart';
 import '../models/expense.dart';
@@ -18,7 +20,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   static const shopId = 'dukenyi-001';
   final List<Product> _products = [];
   final List<Sale> _sales = [];
+  final List<SaleReturn> _saleReturns = [];
   final List<Restock> _restocks = [];
+  final List<PurchaseOrder> _purchaseOrders = [];
   final List<Expense> _expenses = [];
   final List<StockAdjustment> _adjustments = [];
   final List<ClosingRecord> _closings = [];
@@ -30,19 +34,86 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     required List<Product> products,
     required List<Sale> sales,
     required List<Restock> restocks,
+    List<SaleReturn> saleReturns = const [],
+    List<PurchaseOrder> purchaseOrders = const [],
     List<Expense> expenses = const [],
     List<StockAdjustment> adjustments = const [],
     List<ClosingRecord> closings = const [],
     List<StockCountRecord> counts = const [],
+    bool migrateStockLedger = false,
   }) {
     _products.addAll(products);
     _sales.addAll(sales);
+    _saleReturns.addAll(saleReturns);
     _restocks.addAll(restocks);
+    _purchaseOrders.addAll(purchaseOrders);
     _expenses.addAll(expenses);
     _adjustments.addAll(adjustments);
     _closings.addAll(closings);
     _counts.addAll(counts);
+    if (migrateStockLedger) _ensureOpeningBalances();
   }
+
+  void _ensureOpeningBalances() {
+    for (final product in _products) {
+      if (_adjustments.any((a) =>
+          a.productId == product.id &&
+          (a.isOpeningBalance || a.reason == 'Opening stock'))) {
+        continue;
+      }
+      var movementDelta = 0;
+      for (final adjustment
+          in _adjustments.where((a) => a.productId == product.id)) {
+        movementDelta += adjustment.delta;
+      }
+      for (final restock in _restocks.where((r) => r.productId == product.id)) {
+        movementDelta += restock.quantity;
+      }
+      for (final sale in _sales.where((s) => !s.voided)) {
+        for (final item in sale.items.where((i) => i.productId == product.id)) {
+          movementDelta -= item.quantity;
+        }
+      }
+      for (final saleReturn in _saleReturns) {
+        for (final item in saleReturn.items
+            .where((i) => i.productId == product.id && i.restocked)) {
+          movementDelta += item.quantity;
+        }
+      }
+      final dates = <DateTime>[
+        ..._adjustments
+            .where((a) => a.productId == product.id)
+            .map((a) => a.date),
+        ..._restocks
+            .where((r) => r.productId == product.id)
+            .map((r) => r.createdAt),
+        for (final sale in _sales
+            .where((s) => s.items.any((i) => i.productId == product.id)))
+          sale.createdAt,
+      ]..sort();
+      final openingDate = dates.isEmpty
+          ? DateTime.now()
+          : dates.first.subtract(const Duration(microseconds: 1));
+      final baseId = 'opening-balance-${product.id}';
+      var openingId = baseId;
+      var suffix = 1;
+      while (_adjustments.any((a) => a.id == openingId)) {
+        openingId = '$baseId-$suffix';
+        suffix++;
+      }
+      _adjustments.add(StockAdjustment(
+        id: openingId,
+        productId: product.id,
+        productName: product.name,
+        delta: product.quantity - movementDelta,
+        reason: 'Opening stock',
+        date: openingDate,
+        isOpeningBalance: true,
+        actorRole: 'unknown',
+      ));
+    }
+  }
+
   @override
   String newId() => newUuid();
   @override
@@ -52,8 +123,16 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         _sales..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
       );
   @override
+  List<SaleReturn> get saleReturns => List.unmodifiable(
+        _saleReturns..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+      );
+  @override
   List<Restock> get restocks => List.unmodifiable(
         _restocks..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+      );
+  @override
+  List<PurchaseOrder> get purchaseOrders => List.unmodifiable(
+        _purchaseOrders..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
       );
   @override
   List<Expense> get expenses => List.unmodifiable(
@@ -138,8 +217,7 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   /// protects against replays after a restart.
   void pruneSyncedJournalBefore(DateTime cutoff) {
     _journal.removeWhere((e) =>
-        !_pendingEventIds.contains(e.eventId) &&
-        e.createdAt.isBefore(cutoff));
+        !_pendingEventIds.contains(e.eventId) && e.createdAt.isBefore(cutoff));
   }
 
   /// Re-applies journal events on top of the loaded snapshot state.
@@ -195,12 +273,31 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
 
   bool _canApply(ShopEvent event) {
     bool hasProduct(String id) => _products.any((p) => p.id == id);
+    bool canApplySaleReturn() {
+      final saleReturn = saleReturnFromRow(event.payload);
+      return saleReturn.id == event.entityId &&
+          _sales.any((sale) => sale.id == saleReturn.saleId) &&
+          saleReturn.items.every((item) => hasProduct(item.productId));
+    }
+
     return switch (event.type) {
       ShopEventType.saleCreated =>
         saleFromRow(event.payload).items.every((i) => hasProduct(i.productId)),
       ShopEventType.saleVoided => _sales.any((s) => s.id == event.entityId),
+      ShopEventType.saleReturned => canApplySaleReturn(),
       ShopEventType.restockCreated =>
         hasProduct(event.payload['productId'] as String),
+      ShopEventType.purchaseOrderCreated =>
+        hasProduct(event.payload['productId'] as String),
+      ShopEventType.purchaseOrderReceived => hasProduct(
+            restockFromRow(
+              Map<String, Object?>.from(event.payload['restock'] as Map),
+            ).productId,
+          ) &&
+          _purchaseOrders.any((o) => o.id == event.payload['orderId']),
+      ShopEventType.purchaseOrderCancelled =>
+        hasProduct(event.payload['productId'] as String) &&
+            _purchaseOrders.any((o) => o.id == event.entityId),
       ShopEventType.stockAdjusted =>
         hasProduct(event.payload['productId'] as String),
       ShopEventType.countRecorded =>
@@ -293,7 +390,27 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
             try {
               _sales[idx] = saleFromRow(event.payload);
             } catch (_) {
-              _sales[idx] = _sales[idx].asVoided();
+              _sales[idx] = _sales[idx].asVoided(
+                reason: 'Synced correction',
+                actorRole: _sales[idx].role,
+              );
+            }
+          }
+        case ShopEventType.saleReturned:
+          final saleReturn = saleReturnFromRow(event.payload);
+          if (!_saleReturns.any((r) => r.id == saleReturn.id)) {
+            final sale = _sales.firstWhere((s) => s.id == saleReturn.saleId);
+            if (!_isValidSaleReturn(sale, saleReturn)) {
+              throw const FormatException('Invalid sale return event.');
+            }
+            _saleReturns.add(saleReturn);
+            for (final item
+                in saleReturn.items.where((item) => item.restocked)) {
+              final index = _products.indexWhere((p) => p.id == item.productId);
+              if (index >= 0) {
+                _products[index] = _products[index].copyWith(
+                    quantity: _products[index].quantity + item.quantity);
+              }
             }
           }
         case ShopEventType.restockCreated:
@@ -302,12 +419,47 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
             _restocks.add(restock);
             final i = _products.indexWhere((p) => p.id == restock.productId);
             if (i >= 0) {
-              _products[i] = _products[i].copyWith(
-                quantity: _products[i].quantity + restock.quantity,
-                buyingPrice: restock.buyingPrice,
-              );
+              _products[i] = _withReceivedStock(
+                  _products[i], restock.quantity, restock.buyingPrice);
             }
           }
+        case ShopEventType.purchaseOrderCreated:
+          final order = purchaseOrderFromRow(event.payload);
+          if (!_purchaseOrders.any((o) => o.id == order.id)) {
+            _purchaseOrders.add(order);
+          }
+        case ShopEventType.purchaseOrderReceived:
+          final restock = restockFromRow(
+            Map<String, Object?>.from(event.payload['restock'] as Map),
+          );
+          final order = purchaseOrderFromRow(
+            Map<String, Object?>.from(event.payload['order'] as Map),
+          );
+          final restockWasNew = !_restocks.any((r) => r.id == restock.id);
+          if (restockWasNew) {
+            _restocks.add(restock);
+            final i = _products.indexWhere((p) => p.id == restock.productId);
+            if (i >= 0) {
+              _products[i] = _withReceivedStock(
+                  _products[i], restock.quantity, restock.buyingPrice);
+            }
+          }
+          final orderIndex =
+              _purchaseOrders.indexWhere((o) => o.id == order.id);
+          if (orderIndex >= 0) {
+            final current = _purchaseOrders[orderIndex];
+            _purchaseOrders[orderIndex] = current.copyWith(
+              receivedQuantity: restockWasNew
+                  ? current.receivedQuantity + restock.quantity
+                  : current.receivedQuantity >= order.receivedQuantity
+                      ? current.receivedQuantity
+                      : order.receivedQuantity,
+            );
+          }
+        case ShopEventType.purchaseOrderCancelled:
+          final order = purchaseOrderFromRow(event.payload);
+          final index = _purchaseOrders.indexWhere((o) => o.id == order.id);
+          if (index >= 0) _purchaseOrders[index] = order;
         case ShopEventType.expenseCreated:
           final expense = expenseFromRow(event.payload);
           if (!_expenses.any((e) => e.id == expense.id)) {
@@ -347,8 +499,8 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
             final i = _products.indexWhere((p) => p.id == adjustment.productId);
             final openingQty =
                 _eventCreatedOpeningQty.remove(adjustment.productId);
-            final isOpeningAdjustment =
-                openingQty != null && adjustment.delta == openingQty;
+            final isOpeningAdjustment = adjustment.isOpeningBalance ||
+                (openingQty != null && adjustment.delta == openingQty);
             if (i >= 0 && !isOpeningAdjustment) {
               final q = _products[i].quantity + adjustment.delta;
               _products[i] = _products[i].copyWith(quantity: q < 0 ? 0 : q);
@@ -373,12 +525,13 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
                   adjustmentFromRow(Map<String, Object?>.from(raw as Map));
               if (!_adjustments.any((a) => a.id == adjustment.id)) {
                 _adjustments.add(adjustment);
-              }
-            }
-            for (final line in count.lines) {
-              final i = _products.indexWhere((p) => p.id == line.productId);
-              if (i >= 0) {
-                _products[i] = _products[i].copyWith(quantity: line.actual);
+                final i =
+                    _products.indexWhere((p) => p.id == adjustment.productId);
+                if (i >= 0) {
+                  final quantity = _products[i].quantity + adjustment.delta;
+                  _products[i] = _products[i]
+                      .copyWith(quantity: quantity < 0 ? 0 : quantity);
+                }
               }
             }
           }
@@ -388,11 +541,59 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     }
   }
 
+  bool _isValidSaleReturn(Sale sale, SaleReturn saleReturn) {
+    if (sale.voided ||
+        saleReturn.id.isEmpty ||
+        saleReturn.saleId != sale.id ||
+        saleReturn.reason.trim().isEmpty ||
+        saleReturn.items.isEmpty) {
+      return false;
+    }
+    final returnedQuantities = <String, int>{};
+    final returnedAmounts = <String, int>{};
+    for (final previous in _saleReturns.where((r) => r.saleId == sale.id)) {
+      for (final item in previous.items) {
+        returnedQuantities.update(
+          item.productId,
+          (quantity) => quantity + item.quantity,
+          ifAbsent: () => item.quantity,
+        );
+        returnedAmounts.update(
+          item.productId,
+          (amount) => amount + item.refundAmount,
+          ifAbsent: () => item.refundAmount,
+        );
+      }
+    }
+    final seen = <String>{};
+    for (final returned in saleReturn.items) {
+      if (!seen.add(returned.productId)) return false;
+      final matches =
+          sale.items.where((item) => item.productId == returned.productId);
+      if (matches.length != 1) return false;
+      final sold = matches.single;
+      final quantity =
+          (returnedQuantities[returned.productId] ?? 0) + returned.quantity;
+      final amount =
+          (returnedAmounts[returned.productId] ?? 0) + returned.refundAmount;
+      if (returned.quantity <= 0 ||
+          quantity > sold.quantity ||
+          returned.refundAmount < 0 ||
+          amount > sold.total ||
+          returned.costAmount != returned.quantity * sold.buyingPriceAtSale) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   @override
   ShopSnapshot exportSnapshot() => ShopSnapshot(
         products: List.of(_products),
         sales: List.of(_sales),
+        saleReturns: List.of(_saleReturns),
         restocks: List.of(_restocks),
+        purchaseOrders: List.of(_purchaseOrders),
         expenses: List.of(_expenses),
         adjustments: List.of(_adjustments),
         closings: List.of(_closings),
@@ -410,9 +611,15 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     _sales
       ..clear()
       ..addAll(copy.sales);
+    _saleReturns
+      ..clear()
+      ..addAll(copy.saleReturns);
     _restocks
       ..clear()
       ..addAll(copy.restocks);
+    _purchaseOrders
+      ..clear()
+      ..addAll(copy.purchaseOrders);
     _expenses
       ..clear()
       ..addAll(copy.expenses);
@@ -451,6 +658,14 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         expectedMpesa += sale.total;
       }
     }
+    for (final saleReturn in _saleReturns.where(
+        (r) => !r.createdAt.isBefore(date) && r.createdAt.isBefore(next))) {
+      if (saleReturn.refundMethod == PaymentMethod.cash) {
+        expectedCash -= saleReturn.refundTotal;
+      } else {
+        expectedMpesa -= saleReturn.refundTotal;
+      }
+    }
     final index = _closings.indexWhere((c) => c.day.isAtSameMomentAs(date));
     final record = ClosingRecord(
       id: index < 0 ? newId() : _closings[index].id,
@@ -471,7 +686,11 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   }
 
   @override
-  void recordStockCount(Map<String, int> actual, Map<String, int> expected) {
+  void recordStockCount(
+    Map<String, int> actual,
+    Map<String, int> expected, {
+    String actorRole = 'owner',
+  }) {
     if (actual.isEmpty ||
         actual.keys.toSet().length != expected.length ||
         actual.keys.any((id) => !expected.containsKey(id))) {
@@ -496,13 +715,21 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     final adjustments = <StockAdjustment>[];
     for (final line in lines) {
       final index = _products.indexWhere((p) => p.id == line.productId);
-      final adjustment =
-          _adjustment(_products[index], line.difference, 'Physical count');
+      final adjustment = _adjustment(
+        _products[index],
+        line.difference,
+        'Physical count',
+        actorRole: actorRole,
+      );
       if (adjustment != null) adjustments.add(adjustment);
       _products[index] = _products[index].copyWith(quantity: line.actual);
     }
-    final count =
-        StockCountRecord(id: newId(), date: DateTime.now(), lines: lines);
+    final count = StockCountRecord(
+      id: newId(),
+      date: DateTime.now(),
+      lines: lines,
+      actorRole: actorRole,
+    );
     _counts.add(count);
     _emit(ShopEventType.countRecorded, count.id, {
       'count': countRow(count),
@@ -522,6 +749,7 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
           type: StockMovementType.restock,
           detail: 'Restock',
           date: r.createdAt,
+          actorRole: r.actorRole,
         ),
       for (final s in _sales)
         for (final i in s.items) ...[
@@ -532,6 +760,7 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
             type: StockMovementType.sale,
             detail: 'Sale',
             date: s.createdAt,
+            actorRole: s.role.name,
           ),
           if (s.voided)
             StockMovement(
@@ -541,8 +770,20 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
               type: StockMovementType.saleVoid,
               detail: 'Sale void',
               date: s.voidedAt ?? s.createdAt,
+              actorRole: s.role.name,
             ),
         ],
+      for (final saleReturn in _saleReturns)
+        for (final item in saleReturn.items.where((item) => item.restocked))
+          StockMovement(
+            productId: item.productId,
+            productName: item.productName,
+            delta: item.quantity,
+            type: StockMovementType.saleReturn,
+            detail: 'Customer return',
+            date: saleReturn.createdAt,
+            actorRole: saleReturn.actorRole.name,
+          ),
       for (final a in _adjustments)
         StockMovement(
           productId: a.productId,
@@ -551,14 +792,62 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
           type: StockMovementType.adjustment,
           detail: a.reason,
           date: a.date,
+          actorRole: a.actorRole,
         ),
     ];
-    movements.sort((a, b) => b.date.compareTo(a.date));
-    return movements;
+    movements.sort((a, b) => a.date.compareTo(b.date));
+    final completeLedgers = {
+      for (final a in _adjustments)
+        if (a.isOpeningBalance || a.reason == 'Opening stock') a.productId,
+    };
+    final balances = <String, int>{};
+    for (var i = 0; i < movements.length; i++) {
+      final movement = movements[i];
+      if (!completeLedgers.contains(movement.productId)) continue;
+      final balance = (balances[movement.productId] ?? 0) + movement.delta;
+      balances[movement.productId] = balance;
+      movements[i] = movement.copyWith(balanceAfter: balance);
+    }
+    return movements..sort((a, b) => b.date.compareTo(a.date));
   }
 
-  StockAdjustment? _adjustment(Product p, int delta, String reason) {
-    if (delta == 0) return null;
+  @override
+  int? stockLedgerBalance(String id) {
+    if (!_adjustments.any((a) =>
+        a.productId == id &&
+        (a.isOpeningBalance || a.reason == 'Opening stock'))) {
+      return null;
+    }
+    var balance = 0;
+    for (final adjustment in _adjustments.where((a) => a.productId == id)) {
+      balance += adjustment.delta;
+    }
+    for (final restock in _restocks.where((r) => r.productId == id)) {
+      balance += restock.quantity;
+    }
+    for (final sale in _sales.where((s) => !s.voided)) {
+      for (final item in sale.items.where((i) => i.productId == id)) {
+        balance -= item.quantity;
+      }
+    }
+    for (final saleReturn in _saleReturns) {
+      for (final item
+          in saleReturn.items.where((i) => i.productId == id && i.restocked)) {
+        balance += item.quantity;
+      }
+    }
+    return balance;
+  }
+
+  StockAdjustment? _adjustment(
+    Product p,
+    int delta,
+    String reason, {
+    bool recordZero = false,
+    bool isOpeningBalance = false,
+    String actorRole = 'owner',
+  }) {
+    if (delta == 0 && !recordZero) return null;
     final adjustment = StockAdjustment(
       id: newId(),
       productId: p.id,
@@ -566,6 +855,8 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
       delta: delta,
       reason: reason,
       date: DateTime.now(),
+      isOpeningBalance: isOpeningBalance,
+      actorRole: actorRole,
     );
     _adjustments.add(adjustment);
     return adjustment;
@@ -605,25 +896,60 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   Product _product(String id) => _products.firstWhere((p) => p.id == id);
   @override
   void saveProduct(Product product) {
+    final normalizedSku = product.sku?.trim();
+    final normalizedBarcode = product.barcode?.trim();
+    final normalizedCategory = product.category?.trim();
     if (product.name.trim().isEmpty ||
         product.buyingPrice < 0 ||
         product.sellingPrice < 0 ||
         product.quantity < 0 ||
-        product.lowStockThreshold < 0) {
+        product.lowStockThreshold < 0 ||
+        (product.targetStockLevel != null &&
+            product.targetStockLevel! <= product.lowStockThreshold) ||
+        (normalizedSku?.length ?? 0) > 64 ||
+        (normalizedBarcode?.length ?? 0) > 64 ||
+        (normalizedCategory?.length ?? 0) > 64) {
       throw ArgumentError('Enter valid product details.');
     }
     final index = _products.indexWhere((p) => p.id == product.id);
+    final skuKey = normalizedSku?.toLowerCase();
+    final barcodeKey = normalizedBarcode?.toLowerCase();
+    if (_products.any((existing) =>
+        existing.id != product.id &&
+        ((skuKey != null &&
+                skuKey.isNotEmpty &&
+                existing.sku?.trim().toLowerCase() == skuKey) ||
+            (barcodeKey != null &&
+                barcodeKey.isNotEmpty &&
+                existing.barcode?.trim().toLowerCase() == barcodeKey)))) {
+      throw ArgumentError(
+          'SKU or barcode is already assigned to another product.');
+    }
+    product = product.copyWith(
+      name: product.name.trim(),
+      sku: normalizedSku?.isEmpty == true ? null : normalizedSku,
+      barcode: normalizedBarcode?.isEmpty == true ? null : normalizedBarcode,
+      category: normalizedCategory?.isEmpty == true ? null : normalizedCategory,
+      clearSku: normalizedSku?.isEmpty == true,
+      clearBarcode: normalizedBarcode?.isEmpty == true,
+      clearCategory: normalizedCategory?.isEmpty == true,
+      catalogUpdatedAt: DateTime.now(),
+    );
     StockAdjustment? adjustment;
     if (index < 0) {
       _products.add(product);
-      adjustment = _adjustment(product, product.quantity, 'Opening stock');
+      adjustment = _adjustment(
+        product,
+        product.quantity,
+        'Opening stock',
+        recordZero: true,
+        isOpeningBalance: true,
+      );
     } else {
-      adjustment = _adjustment(product,
-          product.quantity - _products[index].quantity, 'Product edit');
-      _products[index] = product;
+      _products[index] = product.copyWith(quantity: _products[index].quantity);
     }
-    final productEvent = _emit(
-        ShopEventType.productUpserted, product.id, productRow(product));
+    final productEvent =
+        _emit(ShopEventType.productUpserted, product.id, productRow(product));
     if (productEvent != null) {
       _productEditAt[product.id] = productEvent.createdAt;
     }
@@ -635,14 +961,25 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   }
 
   @override
-  void adjustStock(String id, int quantity, {String reason = 'Stock count'}) {
+  void adjustStock(
+    String id,
+    int quantity, {
+    String reason = 'Stock count',
+    int? expectedQuantity,
+    String actorRole = 'owner',
+  }) {
     if (quantity < 0) throw ArgumentError('Stock cannot be negative.');
     final index = _products.indexWhere((p) => p.id == id);
     if (index < 0) throw ArgumentError('Product not found.');
+    if (expectedQuantity != null &&
+        _products[index].quantity != expectedQuantity) {
+      throw ArgumentError('Stock changed. Reopen the adjustment and retry.');
+    }
     final adjustment = _adjustment(
         _products[index],
         quantity - _products[index].quantity,
-        reason.trim().isEmpty ? 'Stock count' : reason.trim());
+        reason.trim().isEmpty ? 'Stock count' : reason.trim(),
+        actorRole: actorRole);
     _products[index] = _products[index].copyWith(quantity: quantity);
     if (adjustment != null) {
       _emit(ShopEventType.stockAdjusted, adjustment.id,
@@ -652,17 +989,29 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   }
 
   @override
-  void recordSale(
+  Sale recordSale(
     Map<String, int> quantities,
     PaymentMethod payment,
-    UserRole role,
-  ) {
+    UserRole role, {
+    Map<String, int>? expectedSellingPrices,
+    int discountAmount = 0,
+    String? discountReason,
+    String? paymentReference,
+    int? cashReceived,
+    bool paymentConfirmed = false,
+    String? operatorId,
+    String? operatorName,
+  }) {
     if (quantities.isEmpty) throw ArgumentError('Add a product first.');
     final items = <SaleItem>[];
     for (final entry in quantities.entries) {
       final p = _product(entry.key);
       if (entry.value <= 0 || entry.value > p.quantity) {
         throw ArgumentError('Not enough stock for ${p.name}.');
+      }
+      if (expectedSellingPrices != null &&
+          expectedSellingPrices[p.id] != p.sellingPrice) {
+        throw ArgumentError('Prices changed. Review the total and retry.');
       }
       items.add(
         SaleItem(
@@ -674,6 +1023,56 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         ),
       );
     }
+    final grossTotal = items.fold<int>(0, (sum, item) => sum + item.grossTotal);
+    if (discountAmount < 0 || discountAmount > grossTotal) {
+      throw ArgumentError('Discount cannot exceed the sale subtotal.');
+    }
+    if (discountAmount > 0 && role != UserRole.owner) {
+      throw ArgumentError('Only the owner can apply a discount.');
+    }
+    if (discountAmount * 100 > grossTotal * SaleDiscountPolicy.maxPercent) {
+      throw ArgumentError(
+          'Discount cannot exceed ${SaleDiscountPolicy.maxPercent}% of the subtotal.');
+    }
+    final cleanDiscountReason = discountReason?.trim();
+    if (SaleDiscountPolicy.requiresReason(discountAmount, grossTotal) &&
+        (cleanDiscountReason == null || cleanDiscountReason.isEmpty)) {
+      throw ArgumentError(
+          'Add a reason for discounts above ${SaleDiscountPolicy.reasonRequiredAbovePercent}%.');
+    }
+    if (cleanDiscountReason != null && cleanDiscountReason.length > 120) {
+      throw ArgumentError('Discount reason must be 120 characters or fewer.');
+    }
+    final cleanReference = paymentReference?.trim();
+    if (cleanReference != null &&
+        cleanReference.isNotEmpty &&
+        (payment != PaymentMethod.mpesa || cleanReference.length > 64)) {
+      throw ArgumentError('Enter a valid M-Pesa reference.');
+    }
+    if (payment == PaymentMethod.mpesa && !paymentConfirmed) {
+      throw ArgumentError('Confirm that the M-Pesa payment has been received.');
+    }
+    if (payment == PaymentMethod.mpesa &&
+        (cleanReference == null || cleanReference.isEmpty)) {
+      throw ArgumentError('Enter the M-Pesa transaction reference.');
+    }
+    if (cashReceived != null &&
+        (payment != PaymentMethod.cash ||
+            cashReceived < grossTotal - discountAmount)) {
+      throw ArgumentError('Cash received must cover the sale total.');
+    }
+    final allocations = _allocateDiscount(items, discountAmount);
+    final discountedItems = [
+      for (var index = 0; index < items.length; index++)
+        SaleItem(
+          productId: items[index].productId,
+          productName: items[index].productName,
+          quantity: items[index].quantity,
+          buyingPriceAtSale: items[index].buyingPriceAtSale,
+          sellingPriceAtSale: items[index].sellingPriceAtSale,
+          discountAmount: allocations[index],
+        ),
+    ];
     for (final item in items) {
       final index = _products.indexWhere((p) => p.id == item.productId);
       _products[index] = _products[index].copyWith(
@@ -686,41 +1085,173 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
       createdAt: DateTime.now(),
       paymentMethod: payment,
       role: role,
-      items: items,
+      operatorId: operatorId,
+      operatorName:
+          operatorName?.trim().isEmpty == true ? null : operatorName?.trim(),
+      paymentReference: cleanReference == null || cleanReference.isEmpty
+          ? null
+          : cleanReference,
+      cashReceived: payment == PaymentMethod.cash ? cashReceived : null,
+      paymentConfirmed: payment == PaymentMethod.cash || paymentConfirmed,
+      discountReason: cleanDiscountReason == null || cleanDiscountReason.isEmpty
+          ? null
+          : cleanDiscountReason,
+      items: discountedItems,
     );
     _sales.add(sale);
     _emit(ShopEventType.saleCreated, sale.id, saleRow(sale));
     notifyListeners();
+    return sale;
   }
 
   @override
-  void voidSale(String id) {
+  void voidSale(
+    String id, {
+    String reason = 'Correction',
+    String? actorId,
+    String? actorName,
+    UserRole actorRole = UserRole.owner,
+  }) {
     final index = _sales.indexWhere((s) => s.id == id);
     if (index < 0 || _sales[index].voided) return;
     final sale = _sales[index];
+    if (_saleReturns.any((saleReturn) => saleReturn.saleId == id)) {
+      throw ArgumentError('A returned sale cannot be voided.');
+    }
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty || cleanReason.length > 200) {
+      throw ArgumentError('Enter a reason up to 200 characters.');
+    }
     for (final item in sale.items) {
       final i = _products.indexWhere((p) => p.id == item.productId);
       _products[i] = _products[i].copyWith(
         quantity: _products[i].quantity + item.quantity,
       );
     }
-    final voided = sale.asVoided();
+    final voided = sale.asVoided(
+      reason: cleanReason,
+      actorId: actorId,
+      actorName: actorName,
+      actorRole: actorRole,
+    );
     _sales[index] = voided;
     _emit(ShopEventType.saleVoided, id, saleRow(voided));
     notifyListeners();
   }
 
+  List<int> _allocateDiscount(List<SaleItem> items, int discountAmount) {
+    if (discountAmount == 0) return List.filled(items.length, 0);
+    final subtotal = items.fold<int>(0, (sum, item) => sum + item.grossTotal);
+    final shares = [
+      for (final item in items) discountAmount * item.grossTotal ~/ subtotal,
+    ];
+    var remaining =
+        discountAmount - shares.fold<int>(0, (sum, amount) => sum + amount);
+    final remainderOrder = [
+      for (var index = 0; index < items.length; index++) index,
+    ]..sort((a, b) {
+        final remainderA = discountAmount * items[a].grossTotal % subtotal;
+        final remainderB = discountAmount * items[b].grossTotal % subtotal;
+        return remainderB.compareTo(remainderA);
+      });
+    for (final index in remainderOrder) {
+      if (remaining == 0) break;
+      shares[index]++;
+      remaining--;
+    }
+    return shares;
+  }
+
   @override
-  void recordRestock(String id, int quantity, int buyingPrice) {
+  SaleReturn recordSaleReturn(
+    String saleId,
+    Map<String, int> quantities, {
+    required Map<String, bool> restockByProduct,
+    required String reason,
+    required PaymentMethod refundMethod,
+    String? actorId,
+    String? actorName,
+    required UserRole actorRole,
+  }) {
+    final saleIndex = _sales.indexWhere((sale) => sale.id == saleId);
+    if (saleIndex < 0) throw ArgumentError('Sale not found.');
+    final sale = _sales[saleIndex];
+    if (sale.voided) throw ArgumentError('A voided sale cannot be returned.');
+    if (quantities.isEmpty) throw ArgumentError('Select items to return.');
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty || cleanReason.length > 200) {
+      throw ArgumentError('Enter a reason up to 200 characters.');
+    }
+    final previouslyReturned = <String, int>{};
+    for (final oldReturn
+        in _saleReturns.where((oldReturn) => oldReturn.saleId == saleId)) {
+      for (final item in oldReturn.items) {
+        previouslyReturned.update(
+          item.productId,
+          (quantity) => quantity + item.quantity,
+          ifAbsent: () => item.quantity,
+        );
+      }
+    }
+    final lines = <SaleReturnItem>[];
+    for (final entry in quantities.entries) {
+      final item = sale.items.firstWhere(
+        (line) => line.productId == entry.key,
+        orElse: () => throw ArgumentError('This item was not in the sale.'),
+      );
+      final quantity = entry.value;
+      final alreadyReturned = previouslyReturned[item.productId] ?? 0;
+      if (quantity <= 0 || alreadyReturned + quantity > item.quantity) {
+        throw ArgumentError('Return quantity exceeds the amount sold.');
+      }
+      final shouldRestock = restockByProduct[item.productId] == true;
+      if (shouldRestock && !_products.any((p) => p.id == item.productId)) {
+        throw ArgumentError('Cannot restock a product that no longer exists.');
+      }
+      int discountFor(int units) =>
+          (item.discountAmount * units + item.quantity ~/ 2) ~/ item.quantity;
+      final discountShare = discountFor(alreadyReturned + quantity) -
+          discountFor(alreadyReturned);
+      lines.add(SaleReturnItem(
+        productId: item.productId,
+        productName: item.productName,
+        quantity: quantity,
+        refundAmount: quantity * item.sellingPriceAtSale - discountShare,
+        costAmount: quantity * item.buyingPriceAtSale,
+        restocked: shouldRestock,
+      ));
+    }
+    final saleReturn = SaleReturn(
+      id: newId(),
+      saleId: saleId,
+      createdAt: DateTime.now(),
+      refundMethod: refundMethod,
+      reason: cleanReason,
+      actorRole: actorRole,
+      actorId: actorId,
+      actorName: actorName?.trim().isEmpty == true ? null : actorName?.trim(),
+      items: lines,
+    );
+    for (final item in lines.where((item) => item.restocked)) {
+      final index = _products.indexWhere((p) => p.id == item.productId);
+      _products[index] = _products[index]
+          .copyWith(quantity: _products[index].quantity + item.quantity);
+    }
+    _saleReturns.add(saleReturn);
+    _emit(ShopEventType.saleReturned, saleReturn.id, saleReturnRow(saleReturn));
+    notifyListeners();
+    return saleReturn;
+  }
+
+  @override
+  void recordRestock(String id, int quantity, int buyingPrice,
+      {String actorRole = 'owner'}) {
     if (quantity <= 0 || buyingPrice < 0) {
       throw ArgumentError('Enter valid restock details.');
     }
     final p = _product(id);
     final index = _products.indexWhere((p) => p.id == id);
-    _products[index] = p.copyWith(
-      quantity: p.quantity + quantity,
-      buyingPrice: buyingPrice,
-    );
+    _products[index] = _withReceivedStock(p, quantity, buyingPrice);
     final restock = Restock(
       id: newId(),
       productId: id,
@@ -728,9 +1259,118 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
       quantity: quantity,
       buyingPrice: buyingPrice,
       createdAt: DateTime.now(),
+      actorRole: actorRole,
     );
     _restocks.add(restock);
     _emit(ShopEventType.restockCreated, restock.id, restockRow(restock));
+    notifyListeners();
+  }
+
+  @override
+  void createPurchaseOrder(
+    String productId,
+    String supplier,
+    int quantity,
+    int buyingPrice, {
+    DateTime? expectedAt,
+    String actorRole = 'owner',
+  }) {
+    if (supplier.trim().isEmpty || quantity <= 0 || buyingPrice < 0) {
+      throw ArgumentError(
+          'Enter a supplier, positive quantity and valid unit cost.');
+    }
+    final product = _product(productId);
+    final today = DateTime.now();
+    if (expectedAt != null &&
+        DateTime(expectedAt.year, expectedAt.month, expectedAt.day)
+            .isBefore(DateTime(today.year, today.month, today.day))) {
+      throw ArgumentError('Expected delivery date cannot be in the past.');
+    }
+    final order = PurchaseOrder(
+      id: newId(),
+      productId: product.id,
+      productName: product.name,
+      supplier: supplier.trim(),
+      quantity: quantity,
+      receivedQuantity: 0,
+      buyingPrice: buyingPrice,
+      createdAt: DateTime.now(),
+      expectedAt: expectedAt,
+      actorRole: actorRole,
+    );
+    _purchaseOrders.add(order);
+    _emit(
+        ShopEventType.purchaseOrderCreated, order.id, purchaseOrderRow(order));
+    notifyListeners();
+  }
+
+  @override
+  void receivePurchaseOrder(String orderId, int quantity, int buyingPrice,
+      {String actorRole = 'owner'}) {
+    final orderIndex = _purchaseOrders.indexWhere((o) => o.id == orderId);
+    if (orderIndex < 0) throw ArgumentError('Purchase order not found.');
+    final order = _purchaseOrders[orderIndex];
+    if (!order.isOpen ||
+        quantity <= 0 ||
+        quantity > order.outstandingQuantity ||
+        buyingPrice < 0) {
+      throw ArgumentError('Enter a valid quantity not exceeding the balance.');
+    }
+    final productIndex = _products.indexWhere((p) => p.id == order.productId);
+    if (productIndex < 0) throw ArgumentError('Product not found.');
+    final product = _products[productIndex];
+    final restock = Restock(
+      id: newId(),
+      productId: order.productId,
+      productName: order.productName,
+      quantity: quantity,
+      buyingPrice: buyingPrice,
+      createdAt: DateTime.now(),
+      purchaseOrderId: order.id,
+      actorRole: actorRole,
+    );
+    final updatedOrder =
+        order.copyWith(receivedQuantity: order.receivedQuantity + quantity);
+    _purchaseOrders[orderIndex] = updatedOrder;
+    _restocks.add(restock);
+    _products[productIndex] =
+        _withReceivedStock(product, quantity, buyingPrice);
+    _emit(ShopEventType.purchaseOrderReceived, restock.id, {
+      'orderId': order.id,
+      'order': purchaseOrderRow(updatedOrder),
+      'restock': restockRow(restock),
+    });
+    notifyListeners();
+  }
+
+  Product _withReceivedStock(Product product, int quantity, int unitCost) {
+    final totalQuantity = product.quantity + quantity;
+    final weightedCost = totalQuantity == 0
+        ? unitCost
+        : ((product.buyingPrice * product.quantity + unitCost * quantity) /
+                totalQuantity)
+            .round();
+    return product.copyWith(
+      quantity: totalQuantity,
+      buyingPrice: weightedCost,
+    );
+  }
+
+  @override
+  void cancelPurchaseOrder(String orderId) {
+    final index = _purchaseOrders.indexWhere((o) => o.id == orderId);
+    if (index < 0) throw ArgumentError('Purchase order not found.');
+    final order = _purchaseOrders[index];
+    if (!order.isOpen) {
+      throw ArgumentError('This purchase order is already closed.');
+    }
+    final cancelled = order.copyWith(cancelled: true);
+    _purchaseOrders[index] = cancelled;
+    _emit(
+      ShopEventType.purchaseOrderCancelled,
+      cancelled.id,
+      purchaseOrderRow(cancelled),
+    );
     notifyListeners();
   }
 
@@ -780,6 +1420,15 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         mpesa += s.total;
       }
       profit += s.profit;
+    }
+    for (final saleReturn
+        in _saleReturns.where((saleReturn) => inRange(saleReturn.createdAt))) {
+      if (saleReturn.refundMethod == PaymentMethod.cash) {
+        cash -= saleReturn.refundTotal;
+      } else {
+        mpesa -= saleReturn.refundTotal;
+      }
+      profit -= saleReturn.profitReversal;
     }
     for (final r in _restocks.where((r) => inRange(r.createdAt))) {
       spend += r.cost;

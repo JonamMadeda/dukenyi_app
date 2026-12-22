@@ -1,6 +1,8 @@
 import '../models/product.dart';
 import '../models/sale.dart';
+import '../models/sale_return.dart';
 import '../models/restock.dart';
+import '../models/purchase_order.dart';
 import '../models/dailysummary.dart';
 import '../models/userrole.dart';
 import '../models/expense.dart';
@@ -11,23 +13,68 @@ import '../data/shop_snapshot.dart';
 abstract interface class ProductRepository {
   List<Product> get products;
   void saveProduct(Product product);
-  void adjustStock(String id, int quantity, {String reason = 'Stock count'});
+  void adjustStock(
+    String id,
+    int quantity, {
+    String reason = 'Stock count',
+    int? expectedQuantity,
+    String actorRole = 'owner',
+  });
+  int? stockLedgerBalance(String id);
   List<StockMovement> get stockMovements;
 }
 
 abstract interface class SalesRepository {
   List<Sale> get sales;
-  void recordSale(
+  List<SaleReturn> get saleReturns;
+  Sale recordSale(
     Map<String, int> quantities,
     PaymentMethod payment,
-    UserRole role,
-  );
-  void voidSale(String id);
+    UserRole role, {
+    Map<String, int>? expectedSellingPrices,
+    int discountAmount = 0,
+    String? discountReason,
+    String? paymentReference,
+    int? cashReceived,
+    bool paymentConfirmed = false,
+    String? operatorId,
+    String? operatorName,
+  });
+  void voidSale(
+    String id, {
+    String reason = 'Correction',
+    String? actorId,
+    String? actorName,
+    UserRole actorRole = UserRole.owner,
+  });
+  SaleReturn recordSaleReturn(
+    String saleId,
+    Map<String, int> quantities, {
+    required Map<String, bool> restockByProduct,
+    required String reason,
+    required PaymentMethod refundMethod,
+    String? actorId,
+    String? actorName,
+    required UserRole actorRole,
+  });
 }
 
 abstract interface class RestockRepository {
   List<Restock> get restocks;
-  void recordRestock(String id, int quantity, int buyingPrice);
+  List<PurchaseOrder> get purchaseOrders;
+  void recordRestock(String id, int quantity, int buyingPrice,
+      {String actorRole = 'owner'});
+  void createPurchaseOrder(
+    String productId,
+    String supplier,
+    int quantity,
+    int buyingPrice, {
+    DateTime? expectedAt,
+    String actorRole = 'owner',
+  });
+  void receivePurchaseOrder(String orderId, int quantity, int buyingPrice,
+      {String actorRole = 'owner'});
+  void cancelPurchaseOrder(String orderId);
 }
 
 abstract interface class SummaryRepository {
@@ -45,7 +92,11 @@ abstract interface class DailyToolsRepository {
   List<ClosingRecord> get closings;
   List<StockCountRecord> get stockCounts;
   void recordClosing(DateTime day, int cash, int mpesa);
-  void recordStockCount(Map<String, int> actual, Map<String, int> expected);
+  void recordStockCount(
+    Map<String, int> actual,
+    Map<String, int> expected, {
+    String actorRole = 'owner',
+  });
   ShopSnapshot exportSnapshot();
   void restoreSnapshot(ShopSnapshot snapshot);
 }

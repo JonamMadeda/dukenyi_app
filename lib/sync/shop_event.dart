@@ -3,8 +3,10 @@ import '../models/daily_tools.dart';
 import '../models/expense.dart';
 import '../models/product.dart';
 import '../models/restock.dart';
+import '../models/purchase_order.dart';
 import '../models/sale.dart';
 import '../models/saleitem.dart';
+import '../models/sale_return.dart';
 import '../models/stock_movement.dart';
 import '../models/userrole.dart';
 
@@ -13,7 +15,11 @@ import '../models/userrole.dart';
 enum ShopEventType {
   saleCreated,
   saleVoided,
+  saleReturned,
   restockCreated,
+  purchaseOrderCreated,
+  purchaseOrderReceived,
+  purchaseOrderCancelled,
   expenseCreated,
   expenseVoided,
   productUpserted,
@@ -98,6 +104,16 @@ Map<String, Object?> restockRow(Restock restock) => _singleRow(
       ShopSnapshot(products: const [], sales: const [], restocks: [restock]),
     );
 
+Map<String, Object?> purchaseOrderRow(PurchaseOrder order) => _singleRow(
+      'purchaseOrders',
+      ShopSnapshot(
+        products: const [],
+        sales: const [],
+        restocks: const [],
+        purchaseOrders: [order],
+      ),
+    );
+
 Map<String, Object?> expenseRow(Expense expense) => _singleRow(
       'expenses',
       ShopSnapshot(
@@ -142,10 +158,22 @@ Sale saleFromRow(Map<String, Object?> row) => Sale(
       createdAt: DateTime.parse(row['date'] as String),
       paymentMethod: PaymentMethod.values.byName(row['payment'] as String),
       role: UserRole.values.byName(row['role'] as String),
+      operatorId: row['operatorId'] as String?,
+      operatorName: row['operatorName'] as String?,
+      paymentReference: row['paymentReference'] as String?,
+      cashReceived: row['cashReceived'] as int?,
+      paymentConfirmed: row['paymentConfirmed'] as bool? ?? true,
+      discountReason: row['discountReason'] as String?,
       voided: row['voided'] as bool,
       voidedAt: row['voidedAt'] == null
           ? null
           : DateTime.parse(row['voidedAt'] as String),
+      voidReason: row['voidReason'] as String?,
+      voidedById: row['voidedById'] as String?,
+      voidedByName: row['voidedByName'] as String?,
+      voidedByRole: row['voidedByRole'] == null
+          ? null
+          : UserRole.values.byName(row['voidedByRole'] as String),
       items: [
         for (final i in (row['items'] as List).cast<Map>())
           SaleItem(
@@ -154,6 +182,51 @@ Sale saleFromRow(Map<String, Object?> row) => Sale(
             quantity: i['quantity'] as int,
             buyingPriceAtSale: i['buy'] as int,
             sellingPriceAtSale: i['sell'] as int,
+            discountAmount: i['discount'] as int? ?? 0,
+          ),
+      ],
+    );
+
+Map<String, Object?> saleReturnRow(SaleReturn saleReturn) => {
+      'id': saleReturn.id,
+      'saleId': saleReturn.saleId,
+      'date': saleReturn.createdAt.toIso8601String(),
+      'refundMethod': saleReturn.refundMethod.name,
+      'reason': saleReturn.reason,
+      'actorRole': saleReturn.actorRole.name,
+      if (saleReturn.actorId != null) 'actorId': saleReturn.actorId,
+      if (saleReturn.actorName != null) 'actorName': saleReturn.actorName,
+      'items': [
+        for (final item in saleReturn.items)
+          {
+            'productId': item.productId,
+            'name': item.productName,
+            'quantity': item.quantity,
+            'refundAmount': item.refundAmount,
+            'costAmount': item.costAmount,
+            'restocked': item.restocked,
+          }
+      ],
+    };
+
+SaleReturn saleReturnFromRow(Map<String, Object?> row) => SaleReturn(
+      id: row['id'] as String,
+      saleId: row['saleId'] as String,
+      createdAt: DateTime.parse(row['date'] as String),
+      refundMethod: PaymentMethod.values.byName(row['refundMethod'] as String),
+      reason: row['reason'] as String,
+      actorRole: UserRole.values.byName(row['actorRole'] as String),
+      actorId: row['actorId'] as String?,
+      actorName: row['actorName'] as String?,
+      items: [
+        for (final item in (row['items'] as List).cast<Map>())
+          SaleReturnItem(
+            productId: item['productId'] as String,
+            productName: item['name'] as String,
+            quantity: item['quantity'] as int,
+            refundAmount: item['refundAmount'] as int,
+            costAmount: item['costAmount'] as int,
+            restocked: item['restocked'] as bool,
           ),
       ],
     );
@@ -165,6 +238,13 @@ Product productFromRow(Map<String, Object?> row) => Product(
       sellingPrice: row['sell'] as int,
       quantity: row['quantity'] as int,
       lowStockThreshold: row['threshold'] as int,
+      targetStockLevel: row['targetStockLevel'] as int?,
+      sku: row['sku'] as String?,
+      barcode: row['barcode'] as String?,
+      category: row['category'] as String?,
+      catalogUpdatedAt: row['catalogUpdatedAt'] == null
+          ? null
+          : DateTime.parse(row['catalogUpdatedAt'] as String),
     );
 
 Restock restockFromRow(Map<String, Object?> row) => Restock(
@@ -174,6 +254,24 @@ Restock restockFromRow(Map<String, Object?> row) => Restock(
       quantity: row['quantity'] as int,
       buyingPrice: row['buy'] as int,
       createdAt: DateTime.parse(row['date'] as String),
+      purchaseOrderId: row['purchaseOrderId'] as String?,
+      actorRole: row['actorRole'] as String? ?? 'unknown',
+    );
+
+PurchaseOrder purchaseOrderFromRow(Map<String, Object?> row) => PurchaseOrder(
+      id: row['id'] as String,
+      productId: row['productId'] as String,
+      productName: row['productName'] as String,
+      supplier: row['supplier'] as String,
+      quantity: row['quantity'] as int,
+      receivedQuantity: row['receivedQuantity'] as int,
+      buyingPrice: row['buyingPrice'] as int,
+      createdAt: DateTime.parse(row['createdAt'] as String),
+      expectedAt: row['expectedAt'] == null
+          ? null
+          : DateTime.parse(row['expectedAt'] as String),
+      cancelled: row['cancelled'] == true,
+      actorRole: row['actorRole'] as String? ?? 'unknown',
     );
 
 Expense expenseFromRow(Map<String, Object?> row) => Expense(
@@ -192,6 +290,9 @@ StockAdjustment adjustmentFromRow(Map<String, Object?> row) => StockAdjustment(
       delta: row['delta'] as int,
       reason: row['reason'] as String,
       date: DateTime.parse(row['date'] as String),
+      isOpeningBalance:
+          row['openingBalance'] == true || row['reason'] == 'Opening stock',
+      actorRole: row['actorRole'] as String? ?? 'unknown',
     );
 
 ClosingRecord closingFromRow(Map<String, Object?> row) => ClosingRecord(
@@ -216,4 +317,5 @@ StockCountRecord countFromRow(Map<String, Object?> row) => StockCountRecord(
             actual: l['actual'] as int,
           ),
       ],
+      actorRole: row['actorRole'] as String? ?? 'unknown',
     );

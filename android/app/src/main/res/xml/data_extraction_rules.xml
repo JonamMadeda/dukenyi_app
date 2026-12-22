@@ -1,15 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12+ (API 31+) successor of backup_rules.xml. Same policy for
-     cloud backup and device-to-device transfer: shop data in the app
-     "files" directory is backed up; SharedPreferences (session cookie,
-     sync state) never is. -->
+<!-- Android 12+ (API 31+) successor of backup_rules.xml. The inclusion
+     whitelist keeps session and sync preferences out of both backup paths. -->
 <data-extraction-rules>
     <cloud-backup>
         <include domain="file" path="." />
-        <exclude domain="sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
         <include domain="file" path="." />
-        <exclude domain="sharedpref" path="." />
     </device-transfer>
 </data-extraction-rules>

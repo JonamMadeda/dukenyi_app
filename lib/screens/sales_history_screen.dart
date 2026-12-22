@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../models/sale.dart';
+import '../models/sale_return.dart';
 import '../models/userrole.dart';
 import '../repositories/shop_store.dart';
 import '../theme/dukenyicolors.dart';
@@ -8,13 +9,29 @@ import '../widgets/common.dart';
 
 enum SalesPeriod { all, day, week, month, year, custom }
 
-enum SaleStatusFilter { all, completed, voided }
+enum SaleStatusFilter { all, completed, voided, returned }
+
+class _SalesEntry {
+  final Sale? sale;
+  final SaleReturn? saleReturn;
+  const _SalesEntry.sale(this.sale) : saleReturn = null;
+  const _SalesEntry.returned(this.saleReturn) : sale = null;
+  DateTime get date => sale?.createdAt ?? saleReturn!.createdAt;
+}
 
 class SalesHistoryScreen extends StatefulWidget {
   final ShopStore store;
   final UserRole role;
+  final String? operatorId;
+  final String? operatorName;
+  final VoidCallback? onOpenPos;
   const SalesHistoryScreen(
-      {super.key, required this.store, this.role = UserRole.owner});
+      {super.key,
+      required this.store,
+      this.role = UserRole.owner,
+      this.operatorId,
+      this.operatorName,
+      this.onOpenPos});
 
   @override
   State<SalesHistoryScreen> createState() => _SalesHistoryScreenState();
@@ -25,8 +42,15 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   DateTime anchor = DateTime.now();
   DateTimeRange? custom;
   String query = '';
+  final searchController = TextEditingController();
   PaymentMethod? payment;
   SaleStatusFilter status = SaleStatusFilter.all;
+
+  @override
+  void dispose() {
+    searchController.dispose();
+    super.dispose();
+  }
 
   Future<void> filters() async {
     var selectedPayment = payment;
@@ -68,6 +92,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                             SaleStatusFilter.all => 'All statuses',
                             SaleStatusFilter.completed => 'Completed',
                             SaleStatusFilter.voided => 'Voided',
+                            SaleStatusFilter.returned => 'Returns',
                           })),
                   ],
                   onChanged: (v) => update(() => selectedStatus = v!),
@@ -91,7 +116,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     });
                     Navigator.pop(context);
                   },
-                  child: const Text('Clear filters'),
+                  child: const Text('Clear payment/status'),
                 ),
               ],
             ),
@@ -156,6 +181,29 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     }
   }
 
+  Future<void> selectPeriod(SalesPeriod value) async {
+    setState(() {
+      period = value;
+      anchor = DateTime.now();
+      if (value == SalesPeriod.custom) {
+        custom ??= DateTimeRange(
+          start: DateTime(anchor.year, anchor.month, anchor.day),
+          end: DateTime(anchor.year, anchor.month, anchor.day),
+        );
+      }
+    });
+    if (value == SalesPeriod.custom) await pickDate();
+  }
+
+  String get periodTitle => switch (period) {
+        SalesPeriod.all => 'All time',
+        SalesPeriod.day => 'Today',
+        SalesPeriod.week => 'This week',
+        SalesPeriod.month => 'This month',
+        SalesPeriod.year => 'This year',
+        SalesPeriod.custom => 'Custom',
+      };
+
   String get periodLabel => switch (period) {
         SalesPeriod.all => 'All time',
         SalesPeriod.day => fullDate(start),
@@ -168,24 +216,57 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       };
 
   @override
-  Widget build(BuildContext context) {
-    final sales = widget.store.sales.where((sale) {
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) => _buildHistory(context),
+      );
+
+  Widget _buildHistory(BuildContext context) {
+    final allSales = widget.store.sales;
+    final salesById = {for (final sale in allSales) sale.id: sale};
+    final term = query.trim().toLowerCase();
+    bool matchesStatus(Sale sale) => switch (status) {
+          SaleStatusFilter.all => true,
+          SaleStatusFilter.completed => !sale.voided,
+          SaleStatusFilter.voided => sale.voided,
+          SaleStatusFilter.returned => false,
+        };
+    final sales = allSales.where((sale) {
       final date = sale.createdAt.toLocal();
-      final term = query.trim().toLowerCase();
       return !date.isBefore(start) &&
           date.isBefore(end) &&
           (payment == null || sale.paymentMethod == payment) &&
-          (status == SaleStatusFilter.all ||
-              (status == SaleStatusFilter.voided
-                  ? sale.voided
-                  : !sale.voided)) &&
+          matchesStatus(sale) &&
           (term.isEmpty ||
               sale.id.toLowerCase().contains(term) ||
+              sale.reference.toLowerCase().contains(term) ||
               sale.items
                   .any((i) => i.productName.toLowerCase().contains(term)));
     }).toList();
-    final valid = sales.where((sale) => !sale.voided);
-    final total = valid.fold<int>(0, (sum, sale) => sum + sale.total);
+    final returns = widget.store.saleReturns.where((saleReturn) {
+      final date = saleReturn.createdAt.toLocal();
+      final sale = salesById[saleReturn.saleId];
+      return !date.isBefore(start) &&
+          date.isBefore(end) &&
+          (payment == null || saleReturn.refundMethod == payment) &&
+          (status == SaleStatusFilter.all ||
+              status == SaleStatusFilter.returned) &&
+          (term.isEmpty ||
+              saleReturn.id.toLowerCase().contains(term) ||
+              saleReturn.saleId.toLowerCase().contains(term) ||
+              (sale?.reference.toLowerCase().contains(term) ?? false) ||
+              saleReturn.reason.toLowerCase().contains(term) ||
+              saleReturn.items.any(
+                  (item) => item.productName.toLowerCase().contains(term)));
+    }).toList();
+    final completed = sales.where((sale) => !sale.voided).toList();
+    final voided = sales.where((sale) => sale.voided).toList();
+    final total = completed.fold<int>(0, (sum, sale) => sum + sale.total) -
+        returns.fold<int>(0, (sum, saleReturn) => sum + saleReturn.refundTotal);
+    final entries = <_SalesEntry>[
+      for (final sale in sales) _SalesEntry.sale(sale),
+      for (final saleReturn in returns) _SalesEntry.returned(saleReturn),
+    ]..sort((a, b) => b.date.compareTo(a.date));
     final today = DateTime.now();
     final canNext = period != SalesPeriod.all &&
         period != SalesPeriod.custom &&
@@ -197,126 +278,201 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
           child: Row(
             children: [
-              for (final option in SalesPeriod.values)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(switch (option) {
-                      SalesPeriod.all => 'All time',
-                      SalesPeriod.day => 'Day',
-                      SalesPeriod.week => 'Week',
-                      SalesPeriod.month => 'Month',
-                      SalesPeriod.year => 'Year',
-                      SalesPeriod.custom => 'Custom',
-                    }),
-                    selected: period == option,
-                    onSelected: (_) async {
-                      setState(() {
-                        period = option;
-                        anchor = DateTime.now();
-                        if (option == SalesPeriod.custom) {
-                          custom ??= DateTimeRange(
-                            start:
-                                DateTime(anchor.year, anchor.month, anchor.day),
-                            end:
-                                DateTime(anchor.year, anchor.month, anchor.day),
-                          );
-                        }
-                      });
-                      if (option == SalesPeriod.custom) await pickDate();
-                    },
-                  ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Sales history',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Review sales, returns and payments',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              if (widget.onOpenPos != null)
+                FilledButton.icon(
+                  onPressed: widget.onOpenPos,
+                  icon: const Icon(Icons.add_shopping_cart_outlined, size: 18),
+                  label: const Text('New sale'),
                 ),
             ],
           ),
         ),
-        if (period != SalesPeriod.all)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+          child: Row(
+            children: [
+              PopupMenuButton<SalesPeriod>(
+                tooltip: 'Choose date range',
+                onSelected: (value) => selectPeriod(value),
+                itemBuilder: (context) => [
+                  for (final value in SalesPeriod.values)
+                    PopupMenuItem(
+                      value: value,
+                      child: Text(switch (value) {
+                        SalesPeriod.all => 'All time',
+                        SalesPeriod.day => 'Today',
+                        SalesPeriod.week => 'This week',
+                        SalesPeriod.month => 'This month',
+                        SalesPeriod.year => 'This year',
+                        SalesPeriod.custom => 'Custom range',
+                      }),
+                    ),
+                ],
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: DukenyiColors.surface,
+                    border: Border.all(color: DukenyiColors.border),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.calendar_month_outlined,
+                        size: 18,
+                        color: DukenyiColors.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        periodTitle,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(width: 2),
+                      const Icon(Icons.expand_more, size: 18),
+                    ],
+                  ),
+                ),
+              ),
+              if (period != SalesPeriod.all) ...[
+                const SizedBox(width: 4),
                 if (period != SalesPeriod.custom)
                   IconButton(
                     tooltip: 'Previous period',
+                    visualDensity: VisualDensity.compact,
                     onPressed: canPrevious
                         ? () => setState(() => anchor = shifted(-1))
                         : null,
                     icon: const Icon(Icons.chevron_left),
                   ),
                 Expanded(
-                  child: TextButton.icon(
+                  child: TextButton(
                     onPressed: pickDate,
-                    icon: const Icon(Icons.calendar_today_outlined, size: 17),
-                    label: Text(periodLabel, overflow: TextOverflow.ellipsis),
+                    child: Text(
+                      periodLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
                 if (period != SalesPeriod.custom)
                   IconButton(
                     tooltip: 'Next period',
+                    visualDensity: VisualDensity.compact,
                     onPressed: canNext
                         ? () => setState(() => anchor = shifted(1))
                         : null,
                     icon: const Icon(Icons.chevron_right),
                   ),
-              ],
-            ),
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  onChanged: (v) => setState(() => query = v),
-                  decoration: const InputDecoration(
-                    hintText: 'Search product or sale ID',
-                    prefixIcon: Icon(Icons.search),
-                    isDense: true,
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: 'Filter sales',
-                onPressed: filters,
-                icon: Icon(payment != null || status != SaleStatusFilter.all
-                    ? Icons.filter_alt
-                    : Icons.filter_alt_outlined),
-              ),
+              ] else
+                const Spacer(),
             ],
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: ShopCard(
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Sales total',
-                          style: TextStyle(
-                            color: DukenyiColors.textSecondary,
-                            fontSize: 12,
-                          )),
-                      Text(money(total),
-                          style: const TextStyle(
-                            color: DukenyiColors.primary,
-                            fontSize: 24,
-                            fontWeight: FontWeight.bold,
-                          )),
-                    ],
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: searchController,
+                  onChanged: (v) => setState(() => query = v),
+                  decoration: InputDecoration(
+                    hintText: 'Search products or sale reference',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            onPressed: () => setState(() {
+                              searchController.clear();
+                              query = '';
+                            }),
+                            icon: const Icon(Icons.close),
+                          ),
+                    isDense: true,
                   ),
                 ),
-                Text('${valid.length} ${valid.length == 1 ? 'sale' : 'sales'}',
-                    style: const TextStyle(fontWeight: FontWeight.w600)),
-              ],
-            ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: filters,
+                icon: Icon(
+                  payment != null || status != SaleStatusFilter.all
+                      ? Icons.filter_alt
+                      : Icons.filter_alt_outlined,
+                  size: 18,
+                ),
+                label: const Text('Filter'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(88, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Container(
+          margin: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: DukenyiColors.surface,
+            border: Border.all(color: DukenyiColors.border),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Net sales · $periodTitle',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ),
+                  Text(
+                    '${entries.length} ${entries.length == 1 ? 'transaction' : 'transactions'}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                money(total),
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      color: DukenyiColors.primary,
+                      fontSize: 24,
+                    ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '${completed.length} ${completed.length == 1 ? 'sale' : 'sales'} · ${returns.length} ${returns.length == 1 ? 'return' : 'returns'} · ${voided.length} ${voided.length == 1 ? 'void' : 'voids'}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
           ),
         ),
         Padding(
@@ -326,13 +482,34 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
         ),
         const SizedBox(height: 8),
         Expanded(
-          child: sales.isEmpty
-              ? const EmptyState('No sales in this period')
+          child: entries.isEmpty
+              ? _SalesEmptyState(
+                  filtered: term.isNotEmpty ||
+                      payment != null ||
+                      status != SaleStatusFilter.all,
+                  onClear: () => setState(() {
+                    period = SalesPeriod.all;
+                    anchor = DateTime.now();
+                    custom = null;
+                    query = '';
+                    searchController.clear();
+                    payment = null;
+                    status = SaleStatusFilter.all;
+                  }),
+                )
               : ListView.builder(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  itemCount: sales.length,
+                  itemCount: entries.length,
                   itemBuilder: (context, index) {
-                    final sale = sales[index];
+                    final entry = entries[index];
+                    final sale = entry.sale;
+                    if (sale == null) {
+                      final saleReturn = entry.saleReturn!;
+                      return _returnCard(
+                        saleReturn,
+                        salesById[saleReturn.saleId],
+                      );
+                    }
                     final count = sale.items
                         .fold<int>(0, (sum, item) => sum + item.quantity);
                     return InkWell(
@@ -345,10 +522,26 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                             Row(
                               children: [
                                 Expanded(
-                                    child: Text(
-                                        fullDate(sale.createdAt.toLocal()),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${fullDate(sale.createdAt.toLocal())} · ${timeLabel(sale.createdAt.toLocal())}',
                                         style: const TextStyle(
-                                            fontWeight: FontWeight.w600))),
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      Text(
+                                        'Sale ${sale.reference} · $count ${count == 1 ? 'item' : 'items'}',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: DukenyiColors.textSecondary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                                 BadgeLabel(
                                   sale.voided
                                       ? 'Voided'
@@ -359,12 +552,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 6),
-                            Text(
-                                '$count ${count == 1 ? 'item' : 'items'} · ${timeLabel(sale.createdAt.toLocal())}',
-                                style: const TextStyle(
-                                    color: DukenyiColors.textSecondary)),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 4),
                             Row(
                               children: [
                                 Expanded(
@@ -373,8 +561,12 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                                           fontWeight: FontWeight.bold,
                                           fontSize: 18,
                                         ))),
-                                const Icon(Icons.chevron_right,
-                                    color: DukenyiColors.textSecondary),
+                                const SizedBox(width: 4),
+                                const Icon(
+                                  Icons.chevron_right,
+                                  size: 20,
+                                  color: DukenyiColors.textSecondary,
+                                ),
                               ],
                             ),
                           ],
@@ -388,8 +580,118 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     );
   }
 
+  Widget _returnCard(SaleReturn saleReturn, Sale? sale) {
+    final count =
+        saleReturn.items.fold<int>(0, (sum, item) => sum + item.quantity);
+    return InkWell(
+      onTap: () => showReturnDetails(saleReturn, sale),
+      borderRadius: BorderRadius.circular(16),
+      child: ShopCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    fullDate(saleReturn.createdAt.toLocal()),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                BadgeLabel(
+                  'Return · ${saleReturn.refundMethod.label}',
+                  color: DukenyiColors.error,
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'For sale ${sale?.reference ?? saleReturn.saleId}',
+              style: const TextStyle(
+                fontSize: 11,
+                color: DukenyiColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '$count ${count == 1 ? 'item' : 'items'} · ${saleReturn.reason}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: DukenyiColors.textSecondary),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Refund −${money(saleReturn.refundTotal)}',
+                    style: const TextStyle(
+                      color: DukenyiColors.error,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 18,
+                    ),
+                  ),
+                ),
+                const Icon(Icons.chevron_right,
+                    color: DukenyiColors.textSecondary),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> showReturnDetails(SaleReturn saleReturn, Sale? sale) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => SafeArea(
+        child: FractionallySizedBox(
+          heightFactor: .65,
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              Text('Return details',
+                  style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 8),
+              Text(
+                '${fullDate(saleReturn.createdAt.toLocal())} · ${timeLabel(saleReturn.createdAt.toLocal())}',
+              ),
+              Text(
+                '${saleReturn.refundMethod.label} refund · Sale ${sale?.reference ?? saleReturn.saleId}',
+              ),
+              const Divider(height: 24),
+              for (final item in saleReturn.items)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(item.productName),
+                  subtitle: Text(
+                    '${item.quantity} returned · ${item.restocked ? 'restocked' : 'not restocked'}',
+                  ),
+                  trailing: Text('−${money(item.refundAmount)}'),
+                ),
+              const Divider(),
+              Text('Reason: ${saleReturn.reason}'),
+              Text(
+                'Processed by: ${saleReturn.actorName ?? (saleReturn.actorRole == UserRole.owner ? 'Owner' : 'Attendant')}',
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Refund total: ${money(saleReturn.refundTotal)}',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> showDetails(Sale sale) async {
-    final shouldVoid = await showModalBottomSheet<bool>(
+    final hasReturns = widget.store.saleReturns
+        .any((saleReturn) => saleReturn.saleId == sale.id);
+    final action = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       builder: (context) => SafeArea(
@@ -405,6 +707,17 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                   '${fullDate(sale.createdAt.toLocal())} · ${timeLabel(sale.createdAt.toLocal())}'),
               Text(
                   '${sale.voided ? 'Voided' : sale.paymentMethod.label} · ${sale.role == UserRole.owner ? 'Owner' : 'Attendant'}'),
+              Text('Sale reference: ${sale.reference}'),
+              if (sale.operatorName != null)
+                Text('Attendant: ${sale.operatorName}'),
+              if (sale.paymentReference != null)
+                Text('Payment reference: ${sale.paymentReference}'),
+              if (sale.cashReceived != null)
+                Text('Cash received: ${money(sale.cashReceived!)}'),
+              if (sale.changeDue != null)
+                Text('Change due: ${money(sale.changeDue!)}'),
+              if (sale.discountReason != null)
+                Text('Discount reason: ${sale.discountReason}'),
               const Divider(height: 24),
               for (final item in sale.items)
                 ListTile(
@@ -415,6 +728,20 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                   trailing: Text(money(item.total)),
                 ),
               const Divider(),
+              if (sale.discountAmount > 0) ...[
+                Row(
+                  children: [
+                    const Expanded(child: Text('Subtotal')),
+                    Text(money(sale.grossTotal)),
+                  ],
+                ),
+                Row(
+                  children: [
+                    const Expanded(child: Text('Discount')),
+                    Text('−${money(sale.discountAmount)}'),
+                  ],
+                ),
+              ],
               Row(
                 children: [
                   const Expanded(
@@ -427,42 +754,278 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               ),
               Text('Sale ID: ${sale.id}',
                   style: const TextStyle(color: DukenyiColors.textSecondary)),
-              if (widget.role == UserRole.owner && !sale.voided)
+              if (sale.voided && sale.voidReason != null)
+                Text('Void reason: ${sale.voidReason}'),
+              if (widget.role == UserRole.owner && !sale.voided && !hasReturns)
                 TextButton(
-                  onPressed: () => Navigator.pop(context, true),
+                  onPressed: () => Navigator.pop(context, 'void'),
                   child: const Text('Void sale',
                       style: TextStyle(color: DukenyiColors.error)),
+                ),
+              if (widget.role == UserRole.owner && !sale.voided)
+                FilledButton.tonalIcon(
+                  onPressed: () => Navigator.pop(context, 'return'),
+                  icon: const Icon(Icons.assignment_return_outlined),
+                  label: const Text('Record return'),
                 ),
             ],
           ),
         ),
       ),
     );
-    if (shouldVoid != true || !mounted) return;
-    final confirmed = await showDialog<bool>(
+    if (action == null || !mounted) return;
+    if (action == 'return') {
+      await recordReturn(sale);
+      return;
+    }
+    if (action != 'void') return;
+    var reasonText = '';
+    final reason = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Void sale?'),
-        content: const Text(
-            'Sold quantities will return to stock and this sale will be excluded from totals.'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel')),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Void sale')),
-        ],
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('Void sale?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Sold quantities will return to stock and this sale will be excluded from totals. Enter a reason for the audit record.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                autofocus: true,
+                maxLength: 200,
+                onChanged: (value) => update(() => reasonText = value),
+                decoration: const InputDecoration(labelText: 'Void reason'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: reasonText.trim().isEmpty
+                  ? null
+                  : () => Navigator.pop(context, reasonText.trim()),
+              child: const Text('Void sale'),
+            ),
+          ],
+        ),
       ),
     );
-    if (confirmed == true && mounted) {
-      widget.store.voidSale(sale.id);
+    if (reason != null && mounted) {
+      try {
+        widget.store.voidSale(
+          sale.id,
+          reason: reason,
+          actorId: widget.operatorId,
+          actorName: widget.operatorName,
+          actorRole: widget.role,
+        );
+      } on ArgumentError catch (error) {
+        showMessage(context, error.message.toString());
+        return;
+      }
       final saved = await persistChanges(context, widget.store);
       if (saved && mounted) {
         showMessage(context, 'Sale voided and stock restored.');
       }
     }
   }
+
+  Future<void> recordReturn(Sale sale) async {
+    final priorReturns = widget.store.saleReturns
+        .where((saleReturn) => saleReturn.saleId == sale.id);
+    final alreadyReturned = <String, int>{};
+    for (final saleReturn in priorReturns) {
+      for (final item in saleReturn.items) {
+        alreadyReturned.update(
+          item.productId,
+          (quantity) => quantity + item.quantity,
+          ifAbsent: () => item.quantity,
+        );
+      }
+    }
+    final quantities = <String, int>{};
+    final restock = <String, bool>{
+      for (final item in sale.items) item.productId: true,
+    };
+    var reasonText = '';
+    var method = sale.paymentMethod;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('Record return'),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final item in sale.items)
+                    if (item.quantity - (alreadyReturned[item.productId] ?? 0) >
+                        0)
+                      Column(
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${item.productName}\n${item.quantity - (alreadyReturned[item.productId] ?? 0)} available to return',
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Remove one',
+                                onPressed: (quantities[item.productId] ?? 0) ==
+                                        0
+                                    ? null
+                                    : () => update(() {
+                                          final next =
+                                              quantities[item.productId]! - 1;
+                                          if (next == 0) {
+                                            quantities.remove(item.productId);
+                                          } else {
+                                            quantities[item.productId] = next;
+                                          }
+                                        }),
+                                icon: const Icon(Icons.remove_circle_outline),
+                              ),
+                              Text('${quantities[item.productId] ?? 0}'),
+                              IconButton(
+                                tooltip: 'Add one',
+                                onPressed: (quantities[item.productId] ?? 0) >=
+                                        item.quantity -
+                                            (alreadyReturned[item.productId] ??
+                                                0)
+                                    ? null
+                                    : () => update(() {
+                                          quantities.update(
+                                            item.productId,
+                                            (quantity) => quantity + 1,
+                                            ifAbsent: () => 1,
+                                          );
+                                        }),
+                                icon: const Icon(Icons.add_circle_outline),
+                              ),
+                            ],
+                          ),
+                          CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            value: restock[item.productId] ?? true,
+                            title: const Text('Return to stock'),
+                            onChanged: (value) => update(
+                              () => restock[item.productId] = value ?? false,
+                            ),
+                          ),
+                        ],
+                      ),
+                  DropdownButtonFormField<PaymentMethod>(
+                    initialValue: method,
+                    decoration:
+                        const InputDecoration(labelText: 'Refund method'),
+                    items: PaymentMethod.values
+                        .map((value) => DropdownMenuItem(
+                              value: value,
+                              child: Text(value.label),
+                            ))
+                        .toList(),
+                    onChanged: (value) {
+                      if (value != null) update(() => method = value);
+                    },
+                  ),
+                  TextField(
+                    maxLength: 200,
+                    onChanged: (value) => update(() => reasonText = value),
+                    decoration: const InputDecoration(
+                      labelText: 'Return reason',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: quantities.isEmpty || reasonText.trim().isEmpty
+                  ? null
+                  : () => Navigator.pop(context, true),
+              child: const Text('Save return'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final reason = reasonText.trim();
+    if (confirmed != true || !mounted) return;
+    try {
+      widget.store.recordSaleReturn(
+        sale.id,
+        quantities,
+        restockByProduct: restock,
+        reason: reason,
+        refundMethod: method,
+        actorId: widget.operatorId,
+        actorName: widget.operatorName,
+        actorRole: widget.role,
+      );
+    } on ArgumentError catch (error) {
+      showMessage(context, error.message.toString());
+      return;
+    }
+    final saved = await persistChanges(context, widget.store);
+    if (saved && mounted) showMessage(context, 'Return recorded.');
+  }
+}
+
+class _SalesEmptyState extends StatelessWidget {
+  final bool filtered;
+  final VoidCallback onClear;
+
+  const _SalesEmptyState({
+    required this.filtered,
+    required this.onClear,
+  });
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                filtered ? Icons.search_off : Icons.receipt_long_outlined,
+                size: 40,
+                color: DukenyiColors.textSecondary,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                filtered
+                    ? 'No transactions match these filters.'
+                    : 'No transactions in this period.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: DukenyiColors.textSecondary),
+              ),
+              if (filtered) ...[
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: onClear,
+                  child: const Text('Clear filters and date range'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
 }
 
 const months = [

@@ -100,8 +100,11 @@ create table if not exists public.products (
   buying_price int not null,
   selling_price int not null,
   quantity int not null,
-  low_stock_threshold int not null
+  low_stock_threshold int not null,
+  target_stock_level int
 );
+alter table public.products
+  add column if not exists target_stock_level int;
 
 create table if not exists public.sales (
   id text primary key,
@@ -114,6 +117,22 @@ create table if not exists public.sales (
   total int not null,
   profit int not null
 );
+alter table public.sales
+  add column if not exists operator_id text;
+alter table public.sales
+  add column if not exists operator_name text;
+alter table public.sales
+  add column if not exists payment_reference text;
+alter table public.sales
+  add column if not exists discount_amount int not null default 0;
+alter table public.sales
+  add column if not exists void_reason text;
+alter table public.sales
+  add column if not exists voided_by_id text;
+alter table public.sales
+  add column if not exists voided_by_name text;
+alter table public.sales
+  add column if not exists voided_by_role text;
 
 create table if not exists public.sale_items (
   sale_id text not null references public.sales(id) on delete cascade,
@@ -123,7 +142,36 @@ create table if not exists public.sale_items (
   quantity int not null,
   buying_price_at_sale int not null,
   selling_price_at_sale int not null,
+  discount_amount int not null default 0,
   primary key (sale_id, line_no)
+);
+alter table public.sale_items
+  add column if not exists discount_amount int not null default 0;
+
+create table if not exists public.sale_returns (
+  id text primary key,
+  sale_id text not null references public.sales(id),
+  created_at timestamptz not null,
+  refund_method text not null,
+  reason text not null,
+  actor_id text,
+  actor_name text,
+  actor_role text not null,
+  total_refund int not null
+);
+create index if not exists sale_returns_sale_created_idx
+  on public.sale_returns (sale_id, created_at desc);
+
+create table if not exists public.sale_return_items (
+  return_id text not null references public.sale_returns(id) on delete cascade,
+  line_no int not null,
+  product_id text not null,
+  product_name text not null,
+  quantity int not null check (quantity > 0),
+  refund_amount int not null check (refund_amount >= 0),
+  cost_amount int not null check (cost_amount >= 0),
+  restocked boolean not null default false,
+  primary key (return_id, line_no)
 );
 
 create table if not exists public.restocks (
@@ -132,7 +180,23 @@ create table if not exists public.restocks (
   product_name text not null,
   quantity int not null,
   buying_price int not null,
-  created_at timestamptz not null
+  created_at timestamptz not null,
+  actor_role text not null default 'unknown'
+);
+alter table public.restocks
+  add column if not exists actor_role text not null default 'unknown';
+
+create table if not exists public.purchase_orders (
+  id text primary key,
+  product_id text not null,
+  product_name text not null,
+  supplier text not null,
+  quantity int not null check (quantity > 0),
+  received_quantity int not null default 0 check (received_quantity >= 0),
+  buying_price int not null check (buying_price >= 0),
+  created_at timestamptz not null,
+  expected_at timestamptz,
+  actor_role text not null default 'unknown'
 );
 
 create table if not exists public.expenses (
@@ -157,8 +221,11 @@ create table if not exists public.daily_closings (
 create table if not exists public.stock_counts (
   id text primary key,
   counted_at timestamptz not null,
-  lines jsonb not null
+  lines jsonb not null,
+  actor_role text not null default 'unknown'
 );
+alter table public.stock_counts
+  add column if not exists actor_role text not null default 'unknown';
 
 create table if not exists public.stock_adjustments (
   id text primary key,
@@ -166,5 +233,8 @@ create table if not exists public.stock_adjustments (
   product_name text not null,
   delta int not null,
   reason text not null,
-  adjusted_at timestamptz not null
+  adjusted_at timestamptz not null,
+  actor_role text not null default 'unknown'
 );
+alter table public.stock_adjustments
+  add column if not exists actor_role text not null default 'unknown';

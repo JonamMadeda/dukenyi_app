@@ -12,20 +12,32 @@ are saved locally. Three backup layers protect the records:
   overwrites); the server prunes with a grandfather-father-son policy
   (30 days all, weekly for 12 weeks, monthly for 36 months, yearly).
   Signed-in devices union-merge sales instead of overwriting each other.
-- **Event sync** between devices: every sale, restock, expense, void,
-  product edit, adjustment, closing, and stock count is journaled on the
+- **Event sync** between devices: every sale, sale return, restock, expense,
+  void, product edit, adjustment, closing, and stock count is journaled on the
   device (persisted across restarts) and replicated as an append-only
   event with a server sequence cursor. Devices apply events idempotently,
   so owner and attendant phones converge record-by-record offline-first;
   snapshots remain the bootstrap/replacement path for fresh devices.
   Product catalog events are owner-only (enforced server-side).
-- **User-exported files**: checksummed JSON backup (v2) plus a CSV sales
-  ledger the owner can keep in Downloads/Drive.
+- **User-exported files**: checksummed JSON backup (v2), separate sales
+  and expenses CSVs, or one ZIP containing the full JSON backup and CSV
+  ledgers for products, sales, returns, restocks, purchase orders, expenses,
+  adjustments, closings and stock counts. Exports are readable and should be
+  kept private.
 
 The Backup and restore screen (Account → Shop tools) shows the last
 backup time for each layer. Android Auto Backup includes the shop
 database files and excludes the session/sign-in preferences.
 Cash and M-Pesa are manual payment labels.
+Sales retain the prices and operator identity used at checkout. Cash received
+defaults to the exact total unless entered, in which case tender and change are
+recorded; M-Pesa sales require a transaction
+reference and an explicit received-payment confirmation. Owner discounts are
+capped at 25% of the subtotal, with a reason required above 10%. Products can
+store an optional SKU, barcode and category for POS search and scanning.
+Owners can record item-level returns with a reason, refund method, and explicit
+restocking choice; returns reduce net sales and cannot be combined with voiding
+the same sale.
 
 Before releasing a build with cloud backup enabled, apply the schema and
 deploy the Function so the API and database agree:
@@ -36,7 +48,15 @@ node --env-file=.env.local scripts/verify-snapshot.mjs
 node --env-file=.env.local scripts/prune-snapshot-versions.mjs
 ```
 
-Live-data builds must set `SHOP_DEMO_DATA=false` (the default is demo).
+Demo data is disabled by default. Keep `SHOP_DEMO_DATA=false` for live
+builds. To preview the electronics dataset locally, use
+`--dart-define=SHOP_DEMO_DATA=true`; that build opens a separate,
+versioned demo database. With Neon Auth configured, only accounts marked
+as developers by the Function's `DEMO_ACCOUNT_ALLOWLIST` can open demo
+data. Attendants inherit that access only when their shop owner is
+allowlisted. If the dedicated variable is unset, the development
+`OWNER_ALLOWLIST` is used. Demo stores are isolated by shop and do not
+pull or push cloud snapshots; live accounts keep their normal live database.
 
 ## Two-phone drill (run once after install, and after server updates)
 
@@ -133,6 +153,10 @@ flutter test
 - `lib/screens/` contains Stock Management, POS, Sales history and Summary.
   Stock Management includes the product list, restock forms with stock
   previews, and restock history.
+- POS searches product names, SKUs and barcodes, supports scanner-style exact
+  code entry, category and recent top-seller filters, and hides out-of-stock
+  products by default. Cart quantities can be entered directly; stock warnings,
+  payment safeguards and offline-sync recovery appear in the checkout flow.
 - Sales history supports day, week, month, year, custom range and all-time
   filters, product or sale ID search, payment and status filters. Open a
   transaction to view its items and void it as the owner.

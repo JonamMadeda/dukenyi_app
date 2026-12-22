@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../models/product.dart';
+import '../models/purchase_order.dart';
 import '../repositories/shop_store.dart';
 import '../widgets/common.dart';
 
@@ -70,6 +71,10 @@ class _RestockFormState extends State<RestockForm> {
                       style: Theme.of(context).textTheme.titleMedium),
                   Text('$current → ${current + q} units'),
                   Text('Restock cost  ${money(q * (cost ?? 0))}'),
+                  if (cost != null && current + q > 0)
+                    Text(
+                      'New weighted-average cost  ${money(((widget.product.buyingPrice * current + cost * q) / (current + q)).round())}',
+                    ),
                 ],
               ),
             ),
@@ -109,13 +114,170 @@ class RestockHistory extends StatelessWidget {
                   child: ListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text(r.productName),
-                    subtitle:
-                        Text('${r.quantity} units · ${dateLabel(r.createdAt)}'),
+                    subtitle: Text(
+                      '${r.quantity} units · ${r.actorRole} · ${dateLabel(r.createdAt)}'
+                      '${r.purchaseOrderId == null ? '' : ' · order ${r.purchaseOrderId}'}',
+                    ),
                     trailing: Text(money(r.cost)),
                   ),
                 ),
             ],
           ),
+        ),
+      );
+}
+
+class PurchaseOrdersScreen extends StatefulWidget {
+  final ShopStore store;
+  const PurchaseOrdersScreen({super.key, required this.store});
+
+  @override
+  State<PurchaseOrdersScreen> createState() => _PurchaseOrdersScreenState();
+}
+
+class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
+  Future<void> _cancel(PurchaseOrder order) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Cancel outstanding order?'),
+        content: Text(
+          'Cancel the remaining ${order.outstandingQuantity} units from ${order.supplier}?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep order'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Cancel order'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      widget.store.cancelPurchaseOrder(order.id);
+      await persistChanges(context, widget.store);
+    } on ArgumentError catch (error) {
+      if (mounted) showMessage(context, error.message.toString());
+    }
+  }
+
+  Future<void> _receive(PurchaseOrder order) async {
+    final quantity = TextEditingController(
+      text: '${order.outstandingQuantity > 0 ? order.outstandingQuantity : 0}',
+    );
+    final price = TextEditingController(text: '${order.buyingPrice}');
+    final values = await showDialog<(int, int)>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Receive ${order.productName}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Outstanding: ${order.outstandingQuantity} units'),
+            TextField(
+              controller: quantity,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(labelText: 'Quantity received'),
+            ),
+            TextField(
+              controller: price,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(
+                labelText: 'Actual buying price per unit (KSh)',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final q = int.tryParse(quantity.text);
+              final cost = int.tryParse(price.text);
+              if (q == null ||
+                  cost == null ||
+                  q <= 0 ||
+                  q > order.outstandingQuantity) {
+                showMessage(context, 'Enter a valid quantity and unit cost.');
+                return;
+              }
+              Navigator.pop(context, (q, cost));
+            },
+            child: const Text('Receive stock'),
+          ),
+        ],
+      ),
+    );
+    quantity.dispose();
+    price.dispose();
+    if (values == null || !mounted) return;
+    try {
+      widget.store.receivePurchaseOrder(order.id, values.$1, values.$2);
+      final saved = await persistChanges(context, widget.store);
+      if (saved && mounted) showMessage(context, 'Receipt saved.');
+    } on ArgumentError catch (error) {
+      if (mounted) showMessage(context, error.message.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Purchase orders')),
+        body: ListenableBuilder(
+          listenable: widget.store,
+          builder: (context, _) {
+            final orders = widget.store.purchaseOrders;
+            if (orders.isEmpty) {
+              return const EmptyState('No purchase orders yet.');
+            }
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                for (final order in orders)
+                  ShopCard(
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(order.productName),
+                      subtitle: Text(
+                        '${order.supplier} · ${order.receivedQuantity}/${order.quantity} received'
+                        '${order.expectedAt == null ? '' : ' · due ${dateLabel(order.expectedAt!)}'}',
+                      ),
+                      trailing: order.isOverReceived
+                          ? const Text(
+                              'Over-received',
+                              style: TextStyle(color: Colors.red),
+                            )
+                          : order.cancelled
+                              ? const Text('Cancelled')
+                              : order.isOpen
+                                  ? Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        TextButton(
+                                          onPressed: () => _receive(order),
+                                          child: const Text('Receive'),
+                                        ),
+                                        TextButton(
+                                          onPressed: () => _cancel(order),
+                                          child: const Text('Cancel'),
+                                        ),
+                                      ],
+                                    )
+                                  : const Text('Complete'),
+                    ),
+                  ),
+              ],
+            );
+          },
         ),
       );
 }

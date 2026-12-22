@@ -13,6 +13,9 @@ class MockShopStore extends LocalShopStore {
     required super.products,
     required super.sales,
     required super.restocks,
+    super.saleReturns = const [],
+    super.purchaseOrders = const [],
+    super.expenses = const [],
   }) : super.fromData();
 
   MockShopStore.fromSeed(ShopSeedData data)
@@ -20,6 +23,9 @@ class MockShopStore extends LocalShopStore {
           products: data.products,
           sales: data.sales,
           restocks: data.restocks,
+          saleReturns: data.saleReturns,
+          purchaseOrders: data.purchaseOrders,
+          expenses: data.expenses,
         );
 
   static ShopSeedData _testSeed() {

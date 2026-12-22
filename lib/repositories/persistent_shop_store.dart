@@ -67,12 +67,14 @@ class PersistentShopStore extends LocalShopStore {
     required super.products,
     required super.sales,
     required super.restocks,
+    super.saleReturns,
+    super.purchaseOrders,
     super.expenses,
     super.adjustments,
     super.closings,
     super.counts,
   })  : _backupDatabase = backupDatabase,
-        super.fromData() {
+        super.fromData(migrateStockLedger: true) {
     if (backupDatabase != null) {
       eventSink = _persistEvent;
     }
@@ -232,6 +234,8 @@ class PersistentShopStore extends LocalShopStore {
         products: snapshot.products,
         sales: snapshot.sales,
         restocks: snapshot.restocks,
+        saleReturns: snapshot.saleReturns,
+        purchaseOrders: snapshot.purchaseOrders,
         expenses: snapshot.expenses,
         adjustments: snapshot.adjustments,
         closings: snapshot.closings,
@@ -273,6 +277,8 @@ class PersistentShopStore extends LocalShopStore {
         products: recovered.products,
         sales: recovered.sales,
         restocks: recovered.restocks,
+        saleReturns: recovered.saleReturns,
+        purchaseOrders: recovered.purchaseOrders,
         expenses: recovered.expenses,
         adjustments: recovered.adjustments,
         closings: recovered.closings,
@@ -291,7 +297,9 @@ class PersistentShopStore extends LocalShopStore {
       backupDatabase: backupDatabase,
       products: seed.products,
       sales: seed.sales,
+      saleReturns: seed.saleReturns,
       restocks: seed.restocks,
+      purchaseOrders: seed.purchaseOrders,
       expenses: seed.expenses,
     );
     await store.flush();
@@ -434,8 +442,7 @@ class PersistentShopStore extends LocalShopStore {
       await _enqueueEventOp(() async {
         final records = await _events.find(backups);
         for (final r in records) {
-          final createdAt =
-              DateTime.tryParse('${r.value['createdAt'] ?? ''}');
+          final createdAt = DateTime.tryParse('${r.value['createdAt'] ?? ''}');
           if (r.value['synced'] == true &&
               createdAt != null &&
               createdAt.isBefore(cutoff)) {

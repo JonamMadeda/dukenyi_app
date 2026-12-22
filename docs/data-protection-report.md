@@ -196,9 +196,10 @@ This is documented in the restore script. **Effort: documentation only.**
 dukenyi-phase2-baseline`) whenever you want the slot for a manual
 snapshot before risky work. **Effort: trivial.**
 
-**F15. Release builds default to demo data** unless built with
-`SHOP_DEMO_DATA=false`. Filenames are tagged live/demo to help, but add
-“confirm live build” to the release checklist. **Effort: trivial.**
+**F15. Demo data is isolated by an explicit build flag and developer
+allowlist.** `SHOP_DEMO_DATA` now defaults to false; Neon-backed demo
+data is only available to accounts marked by the Function allowlist and
+is stored per developer shop without cloud synchronization.
 
 ## Suggested order of next steps
 
@@ -225,9 +226,8 @@ snapshot before risky work. **Effort: trivial.**
   pointer row, GFS retention on versions and dumps.
 - **Known pre-existing issues (not caused by this work):** Android
   Gradle Plugin 9.1.0 < Flutter minimum 9.1.1 (use
-  `--android-skip-build-dependency-validation` or bump AGP);
-  `SHOP_DEMO_DATA` defaults to demo; working tree contains pre-existing
-  uncommitted changes in admin/auth/summary screens that were not part
-  of this review.
+  `--android-skip-build-dependency-validation` or bump AGP); working
+  tree contains pre-existing uncommitted changes in admin/auth/summary
+  screens that were not part of this review.
 - **Key custody outstanding:** `BACKUP_ENCRYPTION_KEY` exists only in
   `.env.local`. Copy it to a password manager now.

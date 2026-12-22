@@ -81,6 +81,7 @@ type Profile = {
   displayName: string | null;
   role: string;
   shopId: string;
+  isDeveloper: boolean;
   status: string;
   createdBy: string | null;
   createdAt: unknown;
@@ -93,10 +94,20 @@ function profileRow(r: Record<string, unknown>): Profile {
     displayName: (r.display_name as string | null) ?? null,
     role: r.role as string,
     shopId: r.shop_id as string,
+    isDeveloper: false,
     status: (r.status as string | null) ?? "active",
     createdBy: (r.created_by as string | null) ?? null,
     createdAt: r.created_at,
   };
+}
+
+function demoAccountAllowlist(): Set<string> {
+  return new Set(
+    (process.env.DEMO_ACCOUNT_ALLOWLIST ?? process.env.OWNER_ALLOWLIST ?? "")
+      .split(",")
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean),
+  );
 }
 
 async function getProfile(userId: string): Promise<Profile | null> {
@@ -106,7 +117,24 @@ async function getProfile(userId: string): Promise<Profile | null> {
     [userId],
   );
   if (rows.length === 0) return null;
-  return profileRow(rows[0] as Record<string, unknown>);
+  const profile = profileRow(rows[0] as Record<string, unknown>);
+  const demoAccounts = demoAccountAllowlist();
+  if (
+    profile.role === "owner" &&
+    demoAccounts.has(profile.email.trim().toLowerCase())
+  ) {
+    profile.isDeveloper = true;
+  } else if (profile.role === "attendant" && profile.createdBy) {
+    const owner = await pool.query(
+      "select email from public.app_users " +
+        "where user_id = $1 and shop_id = $2 and role = 'owner' limit 1",
+      [profile.createdBy, profile.shopId],
+    );
+    profile.isDeveloper = demoAccounts.has(
+      String(owner.rows[0]?.email ?? "").trim().toLowerCase(),
+    );
+  }
+  return profile;
 }
 
 // Authenticated caller plus their app profile. A Neon Auth user without an
@@ -185,7 +213,9 @@ function snapshotCounts(
   const keys = [
     "products",
     "sales",
+    "saleReturns",
     "restocks",
+    "purchaseOrders",
     "expenses",
     "adjustments",
     "closings",
@@ -210,11 +240,12 @@ function validateSnapshotData(data: Record<string, unknown>): {
     throw new HttpError(413, "snapshot_too_large");
   }
   const version = data.version;
-  if (version !== 1 && version !== 2 && version !== 3) {
+  if (version !== 1 && version !== 2 && version !== 3 && version !== 4) {
     throw new HttpError(400, "invalid_snapshot");
   }
   const required = ["products", "sales", "restocks"];
   if (version >= 2) required.push("expenses");
+  if (version >= 4) required.push("saleReturns");
   for (const key of required) {
     if (!Array.isArray(data[key])) {
       throw new HttpError(400, "invalid_snapshot");
@@ -223,7 +254,9 @@ function validateSnapshotData(data: Record<string, unknown>): {
   const limits: Record<string, number> = {
     products: 100_000,
     sales: 1_000_000,
+    saleReturns: 1_000_000,
     restocks: 1_000_000,
+    purchaseOrders: 100_000,
     expenses: 1_000_000,
     adjustments: 1_000_000,
     closings: 100_000,
@@ -236,7 +269,14 @@ function validateSnapshotData(data: Record<string, unknown>): {
       throw new HttpError(400, "invalid_snapshot");
     }
   }
-  for (const key of ["products", "sales", "restocks", "expenses"]) {
+  for (const key of [
+    "products",
+    "sales",
+    "saleReturns",
+    "restocks",
+    "purchaseOrders",
+    "expenses",
+  ]) {
     const rows = data[key];
     if (!Array.isArray(rows)) continue;
     const seen = new Set<string>();
@@ -674,6 +714,7 @@ export default async function handler(request: Request): Promise<Response> {
       const eventTypes = new Set([
         "saleCreated",
         "saleVoided",
+        "saleReturned",
         "restockCreated",
         "expenseCreated",
         "expenseVoided",

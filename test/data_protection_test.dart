@@ -1,15 +1,20 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dukenyi/data/backup_retention.dart';
 import 'package:dukenyi/data/canonical_json.dart';
 import 'package:dukenyi/data/shop_backup.dart';
 import 'package:dukenyi/data/shop_csv.dart';
+import 'package:dukenyi/data/shop_export_archive.dart';
 import 'package:dukenyi/data/shop_snapshot.dart';
 import 'package:dukenyi/models/product.dart';
+import 'package:dukenyi/models/purchase_order.dart';
+import 'package:dukenyi/models/restock.dart';
 import 'package:dukenyi/models/sale.dart';
 import 'package:dukenyi/models/saleitem.dart';
+import 'package:dukenyi/models/sale_return.dart';
 import 'package:dukenyi/models/stock_movement.dart';
 import 'package:dukenyi/models/userrole.dart';
 import 'package:dukenyi/neon/neon_api.dart';
@@ -106,6 +111,47 @@ void main() {
     expect(ShopBackup.decode(bytes).products.single.id, 'p1');
   });
 
+  test('snapshot v3 remains compatible without sale returns', () {
+    final snapshot = ShopSnapshot(
+      products: [_product],
+      sales: [_sale('s1', 2)],
+      restocks: const [],
+    );
+    final legacy = snapshot.toJson()
+      ..['version'] = 3
+      ..remove('saleReturns');
+    expect(ShopSnapshot.fromJson(legacy).saleReturns, isEmpty);
+  });
+
+  test('snapshot validation prevents returns exceeding sold quantities', () {
+    final snapshot = ShopSnapshot(
+      products: [_product],
+      sales: [_sale('s1', 2)],
+      restocks: const [],
+      saleReturns: [
+        SaleReturn(
+          id: 'r1',
+          saleId: 's1',
+          createdAt: DateTime(2026, 1, 2),
+          refundMethod: PaymentMethod.cash,
+          reason: 'Damaged',
+          actorRole: UserRole.owner,
+          items: const [
+            SaleReturnItem(
+              productId: 'p1',
+              productName: 'Bread, Large',
+              quantity: 3,
+              refundAmount: 180,
+              costAmount: 120,
+              restocked: true,
+            ),
+          ],
+        ),
+      ],
+    );
+    expect(snapshot.validate, throwsFormatException);
+  });
+
   test('sales CSV escapes product names with commas', () {
     final snapshot = ShopSnapshot(
       products: [_product],
@@ -114,7 +160,70 @@ void main() {
     );
     final csv = salesLedgerCsv(snapshot);
     expect(csv, contains('"Bread, Large"'));
-    expect(csv, contains('s1,cash,owner,sold,p1'));
+    expect(csv, contains('s1,,,cash,,owner,sold,,,,p1'));
+  });
+
+  test('complete export archive contains backup and CSVs for every record type',
+      () {
+    final saleReturn = SaleReturn(
+      id: 'r1',
+      saleId: 's1',
+      createdAt: DateTime(2026, 1, 2),
+      refundMethod: PaymentMethod.cash,
+      reason: 'Damaged',
+      actorRole: UserRole.owner,
+      items: const [
+        SaleReturnItem(
+          productId: 'p1',
+          productName: 'Bread, Large',
+          quantity: 1,
+          refundAmount: 60,
+          costAmount: 40,
+          restocked: true,
+        ),
+      ],
+    );
+    final snapshot = ShopSnapshot(
+      products: [_product],
+      sales: [_sale('s1', 2)],
+      restocks: const [],
+      saleReturns: [saleReturn],
+    );
+    final backupBytes = ShopBackup.encode(snapshot);
+    final archive = ZipDecoder().decodeBytes(
+      shopDataExportArchive(snapshot, backupBytes: backupBytes),
+    );
+
+    expect(
+      archive.files.map((file) => file.name).toSet(),
+      {
+        'dukenyi-backup.json',
+        'products.csv',
+        'sales.csv',
+        'sale_returns.csv',
+        'restocks.csv',
+        'purchase_orders.csv',
+        'expenses.csv',
+        'stock_adjustments.csv',
+        'daily_closings.csv',
+        'stock_counts.csv',
+      },
+    );
+    final backup =
+        archive.files.singleWhere((file) => file.name == 'dukenyi-backup.json');
+    final decoded = ShopBackup.decode(backup.content as List<int>);
+    expect(decoded.sales.single.id, 's1');
+    expect(decoded.saleReturns.single.id, 'r1');
+    expect(decoded.products.single.name, 'Bread, Large');
+    final productsCsv =
+        archive.files.singleWhere((file) => file.name == 'products.csv');
+    expect(utf8.decode(productsCsv.content as List<int>), contains('p1'));
+    final salesCsv =
+        archive.files.singleWhere((file) => file.name == 'sales.csv');
+    expect(utf8.decode(salesCsv.content as List<int>), contains('s1'));
+    final returnsCsv =
+        archive.files.singleWhere((file) => file.name == 'sale_returns.csv');
+    expect(utf8.decode(returnsCsv.content as List<int>), contains('Damaged'));
   });
 
   test('retention keeps daily/weekly/monthly representatives', () {
@@ -169,6 +278,168 @@ void main() {
     expect(merged.sales.map((s) => s.id).toSet(), {'a', 'b', 'shared'});
     expect(merged.sales.firstWhere((s) => s.id == 'shared').voided, isTrue);
     // 10 opening − 1 (a) − 2 (b); the voided shared sale does not count.
+    expect(merged.products.single.quantity, 7);
+  });
+
+  test('snapshot merge keeps the newest product metadata including clears', () {
+    final earlier = DateTime(2026, 1, 1);
+    final later = DateTime(2026, 1, 2);
+    final localProduct = _product.copyWith(
+      sku: 'NEW-SKU',
+      category: 'Audio',
+      catalogUpdatedAt: later,
+    );
+    final remoteProduct = _product.copyWith(
+      sku: 'OLD-SKU',
+      category: 'Accessories',
+      catalogUpdatedAt: earlier,
+    );
+    final local = ShopSnapshot(
+      products: [localProduct.copyWith(clearCategory: true)],
+      sales: const [],
+      restocks: const [],
+    );
+    final remote = ShopSnapshot(
+      products: [remoteProduct],
+      sales: const [],
+      restocks: const [],
+    );
+
+    final merged = mergeShopSnapshots(local, remote);
+
+    expect(merged.products.single.sku, 'NEW-SKU');
+    expect(merged.products.single.category, isNull);
+    expect(merged.products.single.catalogUpdatedAt, later);
+  });
+
+  test('merge combines restocks for a zero-opening product', () {
+    final product = _product.copyWith(quantity: 0);
+    Restock restock(String id, int quantity, int day) => Restock(
+          id: id,
+          productId: product.id,
+          productName: product.name,
+          quantity: quantity,
+          buyingPrice: 40,
+          createdAt: DateTime(2026, 1, day),
+        );
+    final local = ShopSnapshot(
+      products: [product.copyWith(quantity: 5)],
+      sales: const [],
+      restocks: [restock('local-restock', 5, 2)],
+    );
+    final remote = ShopSnapshot(
+      products: [product.copyWith(quantity: 3)],
+      sales: const [],
+      restocks: [restock('remote-restock', 3, 2)],
+    );
+
+    final merged = mergeShopSnapshots(local, remote);
+
+    expect(merged.products.single.quantity, 8);
+    expect(
+      merged.adjustments.singleWhere((a) => a.productId == product.id).delta,
+      0,
+    );
+  });
+
+  test('merge blends costs from concurrent receipts', () {
+    final product = _product.copyWith(quantity: 10, buyingPrice: 40);
+    final opening = StockAdjustment(
+      id: 'opening-cost',
+      productId: product.id,
+      productName: product.name,
+      delta: 10,
+      reason: 'Opening stock',
+      date: DateTime(2026, 1, 1),
+      isOpeningBalance: true,
+    );
+    Restock receipt(String id, int quantity, int cost, int day) => Restock(
+          id: id,
+          productId: product.id,
+          productName: product.name,
+          quantity: quantity,
+          buyingPrice: cost,
+          createdAt: DateTime(2026, 1, day),
+        );
+    final localReceipt = receipt('receipt-local', 5, 100, 2);
+    final remoteReceipt = receipt('receipt-remote', 3, 200, 3);
+    final local = ShopSnapshot(
+      products: [product.copyWith(quantity: 15, buyingPrice: 60)],
+      sales: const [],
+      restocks: [localReceipt],
+      adjustments: [opening],
+    );
+    final remote = ShopSnapshot(
+      products: [
+        product.copyWith(
+          name: 'Remote edit',
+          quantity: 13,
+          buyingPrice: 77,
+          sellingPrice: 55,
+        )
+      ],
+      sales: const [],
+      restocks: [remoteReceipt],
+      adjustments: [opening],
+    );
+
+    final merged = mergeShopSnapshots(local, remote);
+
+    expect(merged.products.single.quantity, 18);
+    expect(merged.products.single.buyingPrice, 83);
+    expect(merged.products.single.name, 'Remote edit');
+    expect(merged.products.single.sellingPrice, 55);
+  });
+
+  test('merge exposes over-received offline purchase orders', () {
+    final product = _product.copyWith(quantity: 0);
+    final opening = StockAdjustment(
+      id: 'zero-opening-order',
+      productId: product.id,
+      productName: product.name,
+      delta: 0,
+      reason: 'Opening stock',
+      date: DateTime(2026, 1, 1),
+      isOpeningBalance: true,
+    );
+    final order = PurchaseOrder(
+      id: 'order-1',
+      productId: product.id,
+      productName: product.name,
+      supplier: 'Supplier A',
+      quantity: 5,
+      receivedQuantity: 0,
+      buyingPrice: 40,
+      createdAt: DateTime(2026, 1, 1),
+    );
+    Restock receipt(String id, int quantity) => Restock(
+          id: id,
+          productId: product.id,
+          productName: product.name,
+          quantity: quantity,
+          buyingPrice: 40,
+          createdAt: DateTime(2026, 1, 2),
+          purchaseOrderId: order.id,
+        );
+    final merged = mergeShopSnapshots(
+      ShopSnapshot(
+        products: [product.copyWith(quantity: 3)],
+        sales: const [],
+        restocks: [receipt('receipt-a', 3)],
+        purchaseOrders: [order.copyWith(receivedQuantity: 3)],
+        adjustments: [opening],
+      ),
+      ShopSnapshot(
+        products: [product.copyWith(quantity: 4)],
+        sales: const [],
+        restocks: [receipt('receipt-b', 4)],
+        purchaseOrders: [order.copyWith(receivedQuantity: 4)],
+        adjustments: [opening],
+      ),
+    );
+
+    expect(merged.purchaseOrders.single.receivedQuantity, 7);
+    expect(merged.purchaseOrders.single.isOverReceived, isTrue);
     expect(merged.products.single.quantity, 7);
   });
 
@@ -320,7 +591,8 @@ class _FakeNeonApi extends NeonApi {
 
   @override
   Future<List<NeonSnapshotVersion>> listSnapshotVersions(
-          String token, String shopId) async =>
+          String token, String shopId,
+          {int limit = 50}) async =>
       const [];
 
   @override

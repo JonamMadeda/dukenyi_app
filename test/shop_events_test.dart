@@ -6,6 +6,7 @@ import 'package:dukenyi/data/shop_snapshot.dart';
 import 'package:dukenyi/models/product.dart';
 import 'package:dukenyi/models/sale.dart';
 import 'package:dukenyi/models/saleitem.dart';
+import 'package:dukenyi/models/stock_movement.dart';
 import 'package:dukenyi/models/userrole.dart';
 import 'package:dukenyi/neon/neon_api.dart';
 import 'package:dukenyi/repositories/local_shop_store.dart';
@@ -65,6 +66,138 @@ void main() {
 
     deviceA.dispose();
     deviceB.dispose();
+  });
+
+  test('sale return events restore only selected stock and apply once', () {
+    final source = LocalShopStore.fromData(
+      products: [_product],
+      sales: const [],
+      restocks: const [],
+    );
+    final target = LocalShopStore.fromData(
+      products: [_product],
+      sales: const [],
+      restocks: const [],
+    );
+    final sale = source.recordSale(
+      {'p1': 2},
+      PaymentMethod.cash,
+      UserRole.owner,
+    );
+    final saleEvent = source.journal.last;
+    final saleReturn = source.recordSaleReturn(
+      sale.id,
+      {'p1': 1},
+      restockByProduct: {'p1': true},
+      reason: 'Damaged',
+      refundMethod: PaymentMethod.cash,
+      actorRole: UserRole.owner,
+    );
+    final returnEvent = source.journal.last;
+
+    target.applyRemoteEvent(saleEvent);
+    target.applyRemoteEvent(returnEvent);
+    target.applyRemoteEvent(returnEvent);
+    expect(target.saleReturns.single.id, saleReturn.id);
+    expect(target.products.single.quantity, 9);
+
+    source.dispose();
+    target.dispose();
+  });
+
+  test('remote sale preserves an observable negative stock ledger balance', () {
+    final source = LocalShopStore.fromData(
+      products: const [],
+      sales: const [],
+      restocks: const [],
+    );
+    source.saveProduct(_product);
+    final target = LocalShopStore.fromData(
+      products: const [],
+      sales: const [],
+      restocks: const [],
+    );
+    target.saveProduct(_product);
+    target.markEventsSynced(target.pendingEvents().map((e) => e.eventId));
+    source.markEventsSynced(source.pendingEvents().map((e) => e.eventId));
+
+    source.recordSale({'p1': 6}, PaymentMethod.cash, UserRole.owner);
+    target.recordSale({'p1': 6}, PaymentMethod.cash, UserRole.owner);
+    target.applyRemoteEvent(source.journal.last);
+
+    expect(target.products.single.quantity, 0);
+    expect(target.stockLedgerBalance('p1'), -2);
+    source.dispose();
+    target.dispose();
+  });
+
+  test('remote count applies its variance without erasing another sale', () {
+    final source = LocalShopStore.fromData(
+      products: const [],
+      sales: const [],
+      restocks: const [],
+    );
+    source.saveProduct(_product);
+    source.recordStockCount({'p1': 8}, {'p1': 10});
+    final countEvent = source.journal.last;
+    final target = LocalShopStore.fromData(
+      products: [_product],
+      sales: const [],
+      restocks: const [],
+      adjustments: [
+        StockAdjustment(
+          id: 'opening',
+          productId: 'p1',
+          productName: 'Bread',
+          delta: 10,
+          reason: 'Opening stock',
+          date: DateTime(2026, 1, 1),
+          isOpeningBalance: true,
+        ),
+      ],
+    );
+    target.recordSale({'p1': 3}, PaymentMethod.cash, UserRole.owner);
+
+    target.applyRemoteEvent(countEvent);
+
+    expect(target.products.single.quantity, 5);
+    expect(target.stockLedgerBalance('p1'), 5);
+    source.dispose();
+    target.dispose();
+  });
+
+  test('purchase orders sync and receipts increase stock only once', () {
+    final source = LocalShopStore.fromData(
+      products: [_product],
+      sales: const [],
+      restocks: const [],
+    );
+    final target = LocalShopStore.fromData(
+      products: [_product],
+      sales: const [],
+      restocks: const [],
+    );
+
+    source.createPurchaseOrder('p1', 'Supplier A', 4, 45);
+    final orderEvent = source.journal.last;
+    target.applyRemoteEvent(orderEvent);
+    expect(target.products.single.quantity, 10);
+    expect(target.purchaseOrders.single.outstandingQuantity, 4);
+
+    source.receivePurchaseOrder(orderEvent.entityId, 2, 45);
+    final receiptEvent = source.journal.last;
+    target.applyRemoteEvent(receiptEvent);
+    target.applyRemoteEvent(receiptEvent);
+
+    expect(target.products.single.quantity, 12);
+    expect(target.purchaseOrders.single.outstandingQuantity, 2);
+    expect(target.restocks.single.purchaseOrderId, orderEvent.entityId);
+    source.cancelPurchaseOrder(orderEvent.entityId);
+    target.applyRemoteEvent(source.journal.last);
+    expect(target.purchaseOrders.single.cancelled, isTrue);
+    expect(target.purchaseOrders.single.isOpen, isFalse);
+    source.dispose();
+    target.dispose();
   });
 
   test('events for unknown products are deferred, then applied in order', () {
@@ -158,13 +291,12 @@ void main() {
       sales: const [],
       restocks: const [],
     );
-    ShopEvent edit(String id, String name, int price, DateTime at) =>
-        ShopEvent(
+    ShopEvent edit(String id, String name, int price, DateTime at) => ShopEvent(
           eventId: id,
           type: ShopEventType.productUpserted,
           entityId: 'p1',
-          payload: productRow(
-              _product.copyWith(name: name, sellingPrice: price)),
+          payload:
+              productRow(_product.copyWith(name: name, sellingPrice: price)),
           createdAt: at,
         );
     store.applyRemoteEvent(

@@ -61,6 +61,7 @@ class _StockMovementsSheetState extends State<StockMovementsSheet> {
                                 StockMovementType.restock => 'Restocks',
                                 StockMovementType.adjustment => 'Adjustments',
                                 StockMovementType.saleVoid => 'Voids',
+                                StockMovementType.saleReturn => 'Returns',
                               }),
                               selected: type == option,
                               onSelected: (_) => setState(() => type = option),
@@ -80,7 +81,8 @@ class _StockMovementsSheetState extends State<StockMovementsSheet> {
                                   contentPadding: EdgeInsets.zero,
                                   title: Text(m.productName),
                                   subtitle: Text(
-                                      '${m.detail} · ${dateLabel(m.date)}'),
+                                      '${m.detail} · ${dateLabel(m.date)} · ${m.actorRole}'
+                                      '${m.balanceAfter == null ? '' : ' · balance ${m.balanceAfter}'}'),
                                   trailing: Text(
                                       '${m.delta > 0 ? '+' : ''}${m.delta}',
                                       style: TextStyle(

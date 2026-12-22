@@ -1,7 +1,9 @@
 import '../models/product.dart';
 import '../models/sale.dart';
 import '../models/saleitem.dart';
+import '../models/sale_return.dart';
 import '../models/restock.dart';
+import '../models/purchase_order.dart';
 import '../models/expense.dart';
 import '../models/stock_movement.dart';
 import '../models/daily_tools.dart';
@@ -12,7 +14,9 @@ typedef JsonMap = Map<String, Object?>;
 class ShopSnapshot {
   final List<Product> products;
   final List<Sale> sales;
+  final List<SaleReturn> saleReturns;
   final List<Restock> restocks;
+  final List<PurchaseOrder> purchaseOrders;
   final List<Expense> expenses;
   final List<StockAdjustment> adjustments;
   final List<ClosingRecord> closings;
@@ -22,6 +26,8 @@ class ShopSnapshot {
     required this.products,
     required this.sales,
     required this.restocks,
+    this.saleReturns = const [],
+    this.purchaseOrders = const [],
     this.expenses = const [],
     this.adjustments = const [],
     this.closings = const [],
@@ -29,7 +35,7 @@ class ShopSnapshot {
   });
 
   JsonMap toJson() => {
-        'version': 3,
+        'version': 4,
         'products': [
           for (final p in products)
             {
@@ -39,6 +45,13 @@ class ShopSnapshot {
               'sell': p.sellingPrice,
               'quantity': p.quantity,
               'threshold': p.lowStockThreshold,
+              if (p.targetStockLevel != null)
+                'targetStockLevel': p.targetStockLevel,
+              if (p.sku != null) 'sku': p.sku,
+              if (p.barcode != null) 'barcode': p.barcode,
+              if (p.category != null) 'category': p.category,
+              if (p.catalogUpdatedAt != null)
+                'catalogUpdatedAt': p.catalogUpdatedAt!.toIso8601String(),
             }
         ],
         'sales': [
@@ -49,8 +62,19 @@ class ShopSnapshot {
               'date': s.createdAt.toIso8601String(),
               'payment': s.paymentMethod.name,
               'role': s.role.name,
+              if (s.operatorId != null) 'operatorId': s.operatorId,
+              if (s.operatorName != null) 'operatorName': s.operatorName,
+              if (s.paymentReference != null)
+                'paymentReference': s.paymentReference,
+              if (s.cashReceived != null) 'cashReceived': s.cashReceived,
+              'paymentConfirmed': s.paymentConfirmed,
+              if (s.discountReason != null) 'discountReason': s.discountReason,
               'voided': s.voided,
               'voidedAt': s.voidedAt?.toIso8601String(),
+              if (s.voidReason != null) 'voidReason': s.voidReason,
+              if (s.voidedById != null) 'voidedById': s.voidedById,
+              if (s.voidedByName != null) 'voidedByName': s.voidedByName,
+              if (s.voidedByRole != null) 'voidedByRole': s.voidedByRole!.name,
               'items': [
                 for (final i in s.items)
                   {
@@ -59,6 +83,31 @@ class ShopSnapshot {
                     'quantity': i.quantity,
                     'buy': i.buyingPriceAtSale,
                     'sell': i.sellingPriceAtSale,
+                    'discount': i.discountAmount,
+                  }
+              ],
+            }
+        ],
+        'saleReturns': [
+          for (final r in saleReturns)
+            {
+              'id': r.id,
+              'saleId': r.saleId,
+              'date': r.createdAt.toIso8601String(),
+              'refundMethod': r.refundMethod.name,
+              'reason': r.reason,
+              'actorRole': r.actorRole.name,
+              if (r.actorId != null) 'actorId': r.actorId,
+              if (r.actorName != null) 'actorName': r.actorName,
+              'items': [
+                for (final i in r.items)
+                  {
+                    'productId': i.productId,
+                    'name': i.productName,
+                    'quantity': i.quantity,
+                    'refundAmount': i.refundAmount,
+                    'costAmount': i.costAmount,
+                    'restocked': i.restocked,
                   }
               ],
             }
@@ -72,6 +121,25 @@ class ShopSnapshot {
               'quantity': r.quantity,
               'buy': r.buyingPrice,
               'date': r.createdAt.toIso8601String(),
+              if (r.purchaseOrderId != null)
+                'purchaseOrderId': r.purchaseOrderId,
+              'actorRole': r.actorRole,
+            }
+        ],
+        'purchaseOrders': [
+          for (final o in purchaseOrders)
+            {
+              'id': o.id,
+              'productId': o.productId,
+              'productName': o.productName,
+              'supplier': o.supplier,
+              'quantity': o.quantity,
+              'receivedQuantity': o.receivedQuantity,
+              'buyingPrice': o.buyingPrice,
+              'createdAt': o.createdAt.toIso8601String(),
+              'expectedAt': o.expectedAt?.toIso8601String(),
+              'cancelled': o.cancelled,
+              'actorRole': o.actorRole,
             }
         ],
         'expenses': [
@@ -94,6 +162,8 @@ class ShopSnapshot {
               'delta': a.delta,
               'reason': a.reason,
               'date': a.date.toIso8601String(),
+              'actorRole': a.actorRole,
+              if (a.isOpeningBalance) 'openingBalance': true,
             }
         ],
         'closings': [
@@ -113,6 +183,7 @@ class ShopSnapshot {
             {
               'id': c.id,
               'date': c.date.toIso8601String(),
+              'actorRole': c.actorRole,
               'lines': [
                 for (final l in c.lines)
                   {
@@ -137,7 +208,7 @@ class ShopSnapshot {
   static ShopSnapshot fromJson(JsonMap data,
       {List<Expense> legacyExpenses = const []}) {
     final version = data['version'];
-    if (version != 1 && version != 2 && version != 3) {
+    if (version != 1 && version != 2 && version != 3 && version != 4) {
       throw const FormatException('Unsupported backup version.');
     }
     final snapshot = ShopSnapshot(
@@ -149,7 +220,14 @@ class ShopSnapshot {
               buyingPrice: p['buy'] as int,
               sellingPrice: p['sell'] as int,
               quantity: p['quantity'] as int,
-              lowStockThreshold: p['threshold'] as int)
+              lowStockThreshold: p['threshold'] as int,
+              targetStockLevel: p['targetStockLevel'] as int?,
+              sku: p['sku'] as String?,
+              barcode: p['barcode'] as String?,
+              category: p['category'] as String?,
+              catalogUpdatedAt: p['catalogUpdatedAt'] == null
+                  ? null
+                  : DateTime.parse(p['catalogUpdatedAt'] as String))
       ],
       sales: [
         for (final s in _rows(data, 'sales', required: true))
@@ -160,10 +238,22 @@ class ShopSnapshot {
               paymentMethod:
                   PaymentMethod.values.byName(s['payment'] as String),
               role: UserRole.values.byName(s['role'] as String),
+              operatorId: s['operatorId'] as String?,
+              operatorName: s['operatorName'] as String?,
+              paymentReference: s['paymentReference'] as String?,
+              cashReceived: s['cashReceived'] as int?,
+              paymentConfirmed: s['paymentConfirmed'] as bool? ?? true,
+              discountReason: s['discountReason'] as String?,
               voided: s['voided'] as bool,
               voidedAt: s['voidedAt'] == null
                   ? null
                   : DateTime.parse(s['voidedAt'] as String),
+              voidReason: s['voidReason'] as String?,
+              voidedById: s['voidedById'] as String?,
+              voidedByName: s['voidedByName'] as String?,
+              voidedByRole: s['voidedByRole'] == null
+                  ? null
+                  : UserRole.values.byName(s['voidedByRole'] as String),
               items: [
                 for (final i in _rows(s, 'items', required: true))
                   SaleItem(
@@ -171,8 +261,34 @@ class ShopSnapshot {
                       productName: i['name'] as String,
                       quantity: i['quantity'] as int,
                       buyingPriceAtSale: i['buy'] as int,
-                      sellingPriceAtSale: i['sell'] as int)
+                      sellingPriceAtSale: i['sell'] as int,
+                      discountAmount: i['discount'] as int? ?? 0)
               ])
+      ],
+      saleReturns: [
+        for (final r in _rows(data, 'saleReturns', required: version == 4))
+          SaleReturn(
+            id: r['id'] as String,
+            saleId: r['saleId'] as String,
+            createdAt: DateTime.parse(r['date'] as String),
+            refundMethod:
+                PaymentMethod.values.byName(r['refundMethod'] as String),
+            reason: r['reason'] as String,
+            actorRole: UserRole.values.byName(r['actorRole'] as String),
+            actorId: r['actorId'] as String?,
+            actorName: r['actorName'] as String?,
+            items: [
+              for (final i in _rows(r, 'items', required: true))
+                SaleReturnItem(
+                  productId: i['productId'] as String,
+                  productName: i['name'] as String,
+                  quantity: i['quantity'] as int,
+                  refundAmount: i['refundAmount'] as int,
+                  costAmount: i['costAmount'] as int,
+                  restocked: i['restocked'] as bool,
+                )
+            ],
+          )
       ],
       restocks: [
         for (final r in _rows(data, 'restocks', required: true))
@@ -182,7 +298,27 @@ class ShopSnapshot {
               productName: r['name'] as String,
               quantity: r['quantity'] as int,
               buyingPrice: r['buy'] as int,
-              createdAt: DateTime.parse(r['date'] as String))
+              createdAt: DateTime.parse(r['date'] as String),
+              purchaseOrderId: r['purchaseOrderId'] as String?,
+              actorRole: r['actorRole'] as String? ?? 'unknown')
+      ],
+      purchaseOrders: [
+        for (final o in _rows(data, 'purchaseOrders'))
+          PurchaseOrder(
+            id: o['id'] as String,
+            productId: o['productId'] as String,
+            productName: o['productName'] as String,
+            supplier: o['supplier'] as String,
+            quantity: o['quantity'] as int,
+            receivedQuantity: o['receivedQuantity'] as int,
+            buyingPrice: o['buyingPrice'] as int,
+            createdAt: DateTime.parse(o['createdAt'] as String),
+            expectedAt: o['expectedAt'] == null
+                ? null
+                : DateTime.parse(o['expectedAt'] as String),
+            cancelled: o['cancelled'] == true,
+            actorRole: o['actorRole'] as String? ?? 'unknown',
+          ),
       ],
       expenses: version == 1
           ? legacyExpenses
@@ -204,7 +340,10 @@ class ShopSnapshot {
               productName: a['name'] as String,
               delta: a['delta'] as int,
               reason: a['reason'] as String,
-              date: DateTime.parse(a['date'] as String))
+              date: DateTime.parse(a['date'] as String),
+              isOpeningBalance:
+                  a['openingBalance'] == true || a['reason'] == 'Opening stock',
+              actorRole: a['actorRole'] as String? ?? 'unknown')
       ],
       closings: [
         for (final c in _rows(data, 'closings'))
@@ -229,7 +368,8 @@ class ShopSnapshot {
                       productName: l['name'] as String,
                       expected: l['expected'] as int,
                       actual: l['actual'] as int)
-              ])
+              ],
+              actorRole: c['actorRole'] as String? ?? 'unknown')
       ],
     );
     snapshot.validate();
@@ -241,7 +381,9 @@ class ShopSnapshot {
   Map<String, int> get recordCounts => {
         'products': products.length,
         'sales': sales.length,
+        'saleReturns': saleReturns.length,
         'restocks': restocks.length,
+        'purchaseOrders': purchaseOrders.length,
         'expenses': expenses.length,
         'adjustments': adjustments.length,
         'closings': closings.length,
@@ -250,6 +392,45 @@ class ShopSnapshot {
 
   void validate() {
     final ids = products.map((p) => p.id).toSet();
+    final salesById = {for (final sale in sales) sale.id: sale};
+    final returnedQuantities = <String, Map<String, int>>{};
+    final returnedAmounts = <String, Map<String, int>>{};
+    var invalidReturn = false;
+    for (final saleReturn in saleReturns) {
+      final sale = salesById[saleReturn.saleId];
+      if (sale == null || sale.voided || saleReturn.items.isEmpty) {
+        invalidReturn = true;
+        continue;
+      }
+      final seen = <String>{};
+      for (final returned in saleReturn.items) {
+        final matchingItems =
+            sale.items.where((item) => item.productId == returned.productId);
+        if (!seen.add(returned.productId) || matchingItems.length != 1) {
+          invalidReturn = true;
+          continue;
+        }
+        final sold = matchingItems.single;
+        final quantities =
+            returnedQuantities.putIfAbsent(sale.id, () => <String, int>{});
+        final amounts =
+            returnedAmounts.putIfAbsent(sale.id, () => <String, int>{});
+        final nextQuantity =
+            (quantities[returned.productId] ?? 0) + returned.quantity;
+        final nextAmount =
+            (amounts[returned.productId] ?? 0) + returned.refundAmount;
+        if (returned.quantity <= 0 ||
+            nextQuantity > sold.quantity ||
+            returned.refundAmount < 0 ||
+            nextAmount > sold.total ||
+            returned.costAmount != returned.quantity * sold.buyingPriceAtSale) {
+          invalidReturn = true;
+        } else {
+          quantities[returned.productId] = nextQuantity;
+          amounts[returned.productId] = nextAmount;
+        }
+      }
+    }
     if (ids.length != products.length ||
         products.any((p) =>
             p.id.isEmpty ||
@@ -257,32 +438,60 @@ class ShopSnapshot {
             p.quantity < 0 ||
             p.buyingPrice < 0 ||
             p.sellingPrice < 0 ||
-            p.lowStockThreshold < 0) ||
+            p.lowStockThreshold < 0 ||
+            (p.targetStockLevel != null &&
+                p.targetStockLevel! <= p.lowStockThreshold)) ||
         sales.any((s) =>
             s.items.isEmpty ||
             s.items.any((i) =>
                 !ids.contains(i.productId) ||
                 i.quantity <= 0 ||
                 i.buyingPriceAtSale < 0 ||
-                i.sellingPriceAtSale < 0)) ||
+                i.sellingPriceAtSale < 0 ||
+                i.discountAmount < 0 ||
+                i.discountAmount > i.grossTotal) ||
+            (s.cashReceived != null &&
+                (s.cashReceived! < s.total ||
+                    s.paymentMethod != PaymentMethod.cash)) ||
+            (s.paymentMethod == PaymentMethod.mpesa && !s.paymentConfirmed)) ||
+        saleReturns.any((r) =>
+            r.id.isEmpty ||
+            r.saleId.isEmpty ||
+            r.reason.trim().isEmpty ||
+            r.items.isEmpty ||
+            !sales.any((s) => s.id == r.saleId) ||
+            r.items.any((i) =>
+                !ids.contains(i.productId) ||
+                i.quantity <= 0 ||
+                i.refundAmount < 0 ||
+                i.costAmount < 0)) ||
+        invalidReturn ||
         restocks.any((r) =>
             !ids.contains(r.productId) ||
             r.quantity <= 0 ||
             r.buyingPrice < 0) ||
+        purchaseOrders.any((o) =>
+            o.id.isEmpty ||
+            !ids.contains(o.productId) ||
+            o.supplier.trim().isEmpty ||
+            o.quantity <= 0 ||
+            o.receivedQuantity < 0 ||
+            o.buyingPrice < 0) ||
+        restocks.any((r) =>
+            r.purchaseOrderId != null &&
+            !purchaseOrders.any((o) => o.id == r.purchaseOrderId)) ||
         expenses.any((e) => e.amount <= 0) ||
         adjustments.any((a) => !ids.contains(a.productId)) ||
         counts.any((c) => c.lines.any((l) =>
             !ids.contains(l.productId) || l.actual < 0 || l.expected < 0)) ||
-        closings.any((c) =>
-            c.actualCash < 0 ||
-            c.actualMpesa < 0 ||
-            c.expectedCash < 0 ||
-            c.expectedMpesa < 0)) {
+        closings.any((c) => c.actualCash < 0 || c.actualMpesa < 0)) {
       throw const FormatException('Invalid shop records.');
     }
     for (final group in [
       sales.map((s) => s.id),
+      saleReturns.map((r) => r.id),
       restocks.map((r) => r.id),
+      purchaseOrders.map((o) => o.id),
       expenses.map((e) => e.id),
       adjustments.map((a) => a.id),
       closings.map((c) => c.id),
@@ -292,6 +501,25 @@ class ShopSnapshot {
       if (values.toSet().length != values.length ||
           values.any((id) => id.isEmpty)) {
         throw const FormatException('Duplicate or missing record IDs.');
+      }
+    }
+    for (final sale in sales) {
+      final returned = <String, int>{};
+      for (final saleReturn in saleReturns.where((r) => r.saleId == sale.id)) {
+        for (final item in saleReturn.items) {
+          returned.update(
+              item.productId, (quantity) => quantity + item.quantity,
+              ifAbsent: () => item.quantity);
+        }
+      }
+      if (sale.voided && returned.isNotEmpty) {
+        throw const FormatException('Voided sales cannot have returns.');
+      }
+      for (final item in sale.items) {
+        if ((returned[item.productId] ?? 0) > item.quantity) {
+          throw const FormatException(
+              'Returned quantity exceeds sold quantity.');
+        }
       }
     }
   }

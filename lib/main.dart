@@ -2,7 +2,6 @@ import 'dart:async' show unawaited;
 
 import 'package:material_ui/material_ui.dart';
 
-import 'data/shop_snapshot.dart';
 import 'models/userrole.dart';
 import 'neon/neon_api.dart';
 import 'neon/neon_config.dart';
@@ -41,8 +40,8 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
   final NeonApi _neonApi = NeonApi();
   NeonSession? _session;
   late Future<NeonSession?> _restoreFuture;
-  Future<bool>? _syncFuture;
-  String? _syncKey;
+  Future<PersistentShopStore>? _developerStoreFuture;
+  String? _developerShopId;
   ShopSyncService? _syncService;
   String? _syncServiceKey;
 
@@ -70,55 +69,6 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
   void dispose() {
     _syncService?.dispose();
     super.dispose();
-  }
-
-  /// Pulls the shop snapshot stored in Neon (Function + Postgres) into the
-  /// local store. Only runs for the disposable demo database, or when the
-  /// local store has no sales yet, and never overwrites local activity
-  /// newer than the snapshot. Failures are silent: the app stays usable
-  /// offline with whatever local data it already has.
-  Future<bool> _syncCloudSnapshot(
-      PersistentShopStore store, NeonSession session) {
-    if (_syncKey != session.shopId) {
-      _syncKey = session.shopId;
-      _syncFuture = null;
-    }
-    return _syncFuture ??= () async {
-      try {
-        final hasLocalSales = store.sales.isNotEmpty;
-        if (!ShopDataConfig.demo && hasLocalSales) return false;
-        final token = await _neonApi.fetchToken();
-        final data = await _neonApi.pullSnapshot(token, session.shopId);
-        if (data == null) return false;
-        final generatedAt =
-            DateTime.tryParse(data['simulationGeneratedAt'] as String? ?? '');
-        if (generatedAt != null && hasLocalSales) {
-          DateTime? latest;
-          for (final s in store.sales) {
-            if (latest == null || s.createdAt.isAfter(latest)) {
-              latest = s.createdAt;
-            }
-          }
-          for (final r in store.restocks) {
-            if (latest == null || r.createdAt.isAfter(latest)) {
-              latest = r.createdAt;
-            }
-          }
-          for (final e in store.expenses) {
-            if (latest == null || e.date.isAfter(latest)) latest = e.date;
-          }
-          if (latest != null && latest.isAfter(generatedAt)) return false;
-        }
-        final snapshot = ShopSnapshot.fromJson(data);
-        store.restoreSnapshot(snapshot);
-        await store.flush();
-        debugPrint(
-            'Restored shop snapshot from Neon (${snapshot.sales.length} sales)');
-        return true;
-      } catch (_) {
-        return false;
-      }
-    }();
   }
 
   @override
@@ -160,18 +110,23 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
     setState(() {
       _session = null;
       _restoreFuture = Future.value(null);
-      _syncFuture = null;
-      _syncKey = null;
+      _developerStoreFuture = null;
+      _developerShopId = null;
       _syncService?.dispose();
       _syncService = null;
       _syncServiceKey = null;
     });
   }
 
-  Future<PersistentShopStore> openStore() async {
+  Future<PersistentShopStore> openStore({
+    bool demoData = false,
+    String? shopId,
+  }) async {
     final store = await PersistentShopStore.open(
-      databaseName: ShopDataConfig.databaseName,
-      seedSource: ShopDataConfig.seedSource,
+      databaseName: demoData
+          ? ShopDataConfig.demoDatabaseName(shopId ?? 'local')
+          : ShopDataConfig.liveDatabaseName,
+      seedSource: ShopDataConfig.seedSourceFor(demoData),
     );
     if (NeonConfig.isConfigured) {
       // Best-effort Neon wiring check (Function + Postgres). The app stays
@@ -183,7 +138,18 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
     return store;
   }
 
-  late Future<PersistentShopStore> loading = openStore();
+  Future<PersistentShopStore> _storeForDeveloperShop(String shopId) {
+    if (_developerShopId != shopId) {
+      _developerShopId = shopId;
+      _developerStoreFuture = openStore(demoData: true, shopId: shopId);
+    }
+    return _developerStoreFuture!;
+  }
+
+  late Future<PersistentShopStore> loading = openStore(
+    demoData: ShopDataConfig.demo && !NeonConfig.isConfigured,
+    shopId: 'local-preview',
+  );
 
   @override
   Widget build(BuildContext context) => FutureBuilder<PersistentShopStore>(
@@ -223,38 +189,73 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
                     ),
                   );
                 }
-                // Demo mode keeps its simulated cloud pull. Live mode uses
-                // the offline-first sync service: only a fresh/empty local
-                // shop waits (briefly) for its first cloud pull; otherwise
-                // sync runs in the background and never blocks the POS.
-                final syncService =
-                    ShopDataConfig.demo ? null : _serviceFor(session, store);
-                final needsInitialPull = syncService != null &&
-                    store.products.isEmpty &&
-                    store.sales.isEmpty;
-                return FutureBuilder<bool>(
-                  future: ShopDataConfig.demo
-                      ? _syncCloudSnapshot(store, session)
-                      : (needsInitialPull
-                          ? syncService.syncNow().then((_) => true).timeout(
-                              const Duration(seconds: 15),
-                              onTimeout: () => false)
-                          : Future.value(true)),
-                  builder: (context, syncSnapshot) {
-                    if (syncSnapshot.connectionState != ConnectionState.done) {
+                final demoData = ShopDataConfig.demo && session.isDeveloper;
+                return FutureBuilder<PersistentShopStore>(
+                  future: demoData
+                      ? _storeForDeveloperShop(session.shopId)
+                      : Future.value(store),
+                  builder: (context, storeSnapshot) {
+                    if (storeSnapshot.hasError) {
+                      return MaterialApp(
+                        theme: DukenyiTheme.light,
+                        home: Scaffold(
+                          body: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text(
+                                  'Could not open the developer demo shop.',
+                                ),
+                                TextButton(
+                                  onPressed: () => setState(() {
+                                    _developerStoreFuture = null;
+                                    _developerShopId = null;
+                                  }),
+                                  child: const Text('Retry'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }
+                    if (!storeSnapshot.hasData) {
                       return const MaterialApp(
                         home: Scaffold(
                             body: Center(child: CircularProgressIndicator())),
                       );
                     }
-                    return DukenyiApp(
-                      store: store,
-                      demoData: ShopDataConfig.demo,
-                      initialRole: session.role,
-                      neonSession: session,
-                      neonApi: _neonApi,
-                      syncService: syncService,
-                      onSignOut: _signOut,
+                    final activeStore = storeSnapshot.data!;
+                    final syncService =
+                        demoData ? null : _serviceFor(session, activeStore);
+                    final needsInitialPull = syncService != null &&
+                        activeStore.products.isEmpty &&
+                        activeStore.sales.isEmpty;
+                    return FutureBuilder<bool>(
+                      future: needsInitialPull
+                          ? syncService.syncNow().then((_) => true).timeout(
+                              const Duration(seconds: 15),
+                              onTimeout: () => false)
+                          : Future.value(true),
+                      builder: (context, syncSnapshot) {
+                        if (syncSnapshot.connectionState !=
+                            ConnectionState.done) {
+                          return const MaterialApp(
+                            home: Scaffold(
+                                body:
+                                    Center(child: CircularProgressIndicator())),
+                          );
+                        }
+                        return DukenyiApp(
+                          store: activeStore,
+                          demoData: demoData,
+                          initialRole: session.role,
+                          neonSession: session,
+                          neonApi: _neonApi,
+                          syncService: syncService,
+                          onSignOut: _signOut,
+                        );
+                      },
                     );
                   },
                 );
@@ -271,7 +272,11 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
                           const Text('Could not open local shop data.'),
                           TextButton(
                             onPressed: () => setState(() {
-                              loading = openStore();
+                              loading = openStore(
+                                demoData: ShopDataConfig.demo &&
+                                    !NeonConfig.isConfigured,
+                                shopId: 'local-preview',
+                              );
                             }),
                             child: const Text('Retry'),
                           ),
@@ -420,7 +425,7 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                     widget.neonSession == null)
                   PopupMenuButton<UserRole>(
                     tooltip: 'Preview role',
-                    icon: const Icon(Icons.account_circle_outlined),
+                    icon: const Icon(Icons.visibility_outlined),
                     initialValue: role,
                     onSelected: (r) => setState(() {
                       role = r;
@@ -466,9 +471,23 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                   onViewPos: () => setState(() => tab = 1),
                   onViewStock: () => setState(() => tab = 3),
                 ),
-                SaleScreen(store: store, role: role),
+                SaleScreen(
+                  store: store,
+                  role: role,
+                  syncService: widget.syncService,
+                  operatorId: widget.neonSession?.userId,
+                  operatorName: widget.neonSession?.displayName ??
+                      widget.neonSession?.email,
+                ),
                 if (role == UserRole.owner)
-                  SalesHistoryScreen(store: store, role: role)
+                  SalesHistoryScreen(
+                    store: store,
+                    role: role,
+                    operatorId: widget.neonSession?.userId,
+                    operatorName: widget.neonSession?.displayName ??
+                        widget.neonSession?.email,
+                    onOpenPos: () => setState(() => tab = 1),
+                  )
                 else
                   const SizedBox.shrink(),
                 if (role == UserRole.owner)
