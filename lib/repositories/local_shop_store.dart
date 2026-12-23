@@ -116,36 +116,86 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
 
   @override
   String newId() => newUuid();
-  @override
-  List<Product> get products => List.unmodifiable(_products);
-  @override
-  List<Sale> get sales => List.unmodifiable(
-        _sales..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
-      );
-  @override
-  List<SaleReturn> get saleReturns => List.unmodifiable(
-        _saleReturns..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
-      );
-  @override
-  List<Restock> get restocks => List.unmodifiable(
-        _restocks..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
-      );
-  @override
-  List<PurchaseOrder> get purchaseOrders => List.unmodifiable(
-        _purchaseOrders..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
-      );
-  @override
-  List<Expense> get expenses => List.unmodifiable(
-        _expenses..sort((a, b) => b.date.compareTo(a.date)),
-      );
-  List<StockAdjustment> get stockAdjustments => List.unmodifiable(_adjustments);
+
+  // --- Cached derived views ---
+  // Screens read these getters on every build (and per list tile), so
+  // re-sorting/copying multi-thousand-record lists, and re-scanning every
+  // sale/restock/adjustment per product in [stockLedgerBalance], on each
+  // access dropped frames while scrolling/typing/switching tabs. The
+  // views are now computed once and reused until the next mutation:
+  // every mutator ends in [notifyListeners], which invalidates here
+  // before listeners rebuild. Bulk-load paths that mutate without
+  // notifying (journal load/replay) invalidate explicitly.
+  List<Product>? _productsCache;
+  List<Sale>? _salesCache;
+  List<SaleReturn>? _saleReturnsCache;
+  List<Restock>? _restocksCache;
+  List<PurchaseOrder>? _purchaseOrdersCache;
+  List<Expense>? _expensesCache;
+  List<StockAdjustment>? _adjustmentsCache;
+  List<ClosingRecord>? _closingsCache;
+  List<StockCountRecord>? _countsCache;
+  Map<String, int>? _ledgerBalanceCache;
+
+  void _invalidateDerivedCaches() {
+    _productsCache = null;
+    _salesCache = null;
+    _saleReturnsCache = null;
+    _restocksCache = null;
+    _purchaseOrdersCache = null;
+    _expensesCache = null;
+    _adjustmentsCache = null;
+    _closingsCache = null;
+    _countsCache = null;
+    _ledgerBalanceCache = null;
+  }
 
   @override
-  List<ClosingRecord> get closings =>
-      List.unmodifiable([..._closings]..sort((a, b) => b.day.compareTo(a.day)));
+  void notifyListeners() {
+    _invalidateDerivedCaches();
+    super.notifyListeners();
+  }
+
   @override
-  List<StockCountRecord> get stockCounts =>
-      List.unmodifiable([..._counts]..sort((a, b) => b.date.compareTo(a.date)));
+  List<Product> get products => _productsCache ??= List.unmodifiable(_products);
+  @override
+  List<Sale> get sales => _salesCache ??= List.unmodifiable(
+        List<Sale>.of(_sales)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+      );
+  @override
+  List<SaleReturn> get saleReturns => _saleReturnsCache ??= List.unmodifiable(
+        List<SaleReturn>.of(_saleReturns)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+      );
+  @override
+  List<Restock> get restocks => _restocksCache ??= List.unmodifiable(
+        List<Restock>.of(_restocks)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+      );
+  @override
+  List<PurchaseOrder> get purchaseOrders =>
+      _purchaseOrdersCache ??= List.unmodifiable(
+        List<PurchaseOrder>.of(_purchaseOrders)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+      );
+  @override
+  List<Expense> get expenses => _expensesCache ??= List.unmodifiable(
+        List<Expense>.of(_expenses)..sort((a, b) => b.date.compareTo(a.date)),
+      );
+  List<StockAdjustment> get stockAdjustments =>
+      _adjustmentsCache ??= List.unmodifiable(_adjustments);
+
+  @override
+  List<ClosingRecord> get closings => _closingsCache ??= List.unmodifiable(
+        List<ClosingRecord>.of(_closings)
+          ..sort((a, b) => b.day.compareTo(a.day)),
+      );
+  @override
+  List<StockCountRecord> get stockCounts => _countsCache ??= List.unmodifiable(
+        List<StockCountRecord>.of(_counts)
+          ..sort((a, b) => b.date.compareTo(a.date)),
+      );
 
   // --- Event journal ---
   // Every local mutation appends a ShopEvent (see shop_event.dart) so the
@@ -171,6 +221,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         for (final e in _journal)
           if (_pendingEventIds.contains(e.eventId)) e,
       ];
+
+  @override
+  int get pendingEventCount => _pendingEventIds.length;
 
   @override
   void markEventsSynced(Iterable<String> eventIds) {
@@ -200,6 +253,7 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         }
       }
     }
+    _invalidateDerivedCaches();
   }
 
   void _clearJournal() {
@@ -246,6 +300,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
       ..clear()
       ..addAll(appliedBefore)
       ..addAll(_journal.map((e) => e.eventId));
+    // Replay mutates the record lists without notifying (it runs while
+    // the persistent store is still opening).
+    _invalidateDerivedCaches();
   }
 
   ShopEvent? _emit(
@@ -590,11 +647,20 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   @override
   ShopSnapshot exportSnapshot() => ShopSnapshot(
         products: List.of(_products),
-        sales: List.of(_sales),
-        saleReturns: List.of(_saleReturns),
-        restocks: List.of(_restocks),
-        purchaseOrders: List.of(_purchaseOrders),
-        expenses: List.of(_expenses),
+        // Sorted copies of the raw lists (not the cached getters): flush
+        // can snapshot mid-notify, before cache invalidation, and must
+        // still see the latest mutation. The sort order matches the
+        // getters', which previously sorted these lists in place, so
+        // snapshot hashes (list-order sensitive) stay stable.
+        sales: List.of(_sales)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+        saleReturns: List.of(_saleReturns)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+        restocks: List.of(_restocks)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+        purchaseOrders: List.of(_purchaseOrders)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+        expenses: List.of(_expenses)..sort((a, b) => b.date.compareTo(a.date)),
         adjustments: List.of(_adjustments),
         closings: List.of(_closings),
         counts: List.of(_counts),
@@ -812,31 +878,40 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   }
 
   @override
-  int? stockLedgerBalance(String id) {
-    if (!_adjustments.any((a) =>
-        a.productId == id &&
-        (a.isOpeningBalance || a.reason == 'Opening stock'))) {
-      return null;
+  int? stockLedgerBalance(String id) => _ledgerBalances()[id];
+
+  /// All ledger balances in one pass over adjustments/restocks/sales/
+  /// returns. Only products with an opening balance have a ledger (the
+  /// previous per-product semantics); others are absent, i.e. null.
+  Map<String, int> _ledgerBalances() {
+    final cached = _ledgerBalanceCache;
+    if (cached != null) return cached;
+    final opening = <String>{};
+    final balances = <String, int>{};
+    void add(String productId, int delta) =>
+        balances[productId] = (balances[productId] ?? 0) + delta;
+    for (final adjustment in _adjustments) {
+      add(adjustment.productId, adjustment.delta);
+      if (adjustment.isOpeningBalance || adjustment.reason == 'Opening stock') {
+        opening.add(adjustment.productId);
+      }
     }
-    var balance = 0;
-    for (final adjustment in _adjustments.where((a) => a.productId == id)) {
-      balance += adjustment.delta;
+    for (final restock in _restocks) {
+      add(restock.productId, restock.quantity);
     }
-    for (final restock in _restocks.where((r) => r.productId == id)) {
-      balance += restock.quantity;
-    }
-    for (final sale in _sales.where((s) => !s.voided)) {
-      for (final item in sale.items.where((i) => i.productId == id)) {
-        balance -= item.quantity;
+    for (final sale in _sales) {
+      if (sale.voided) continue;
+      for (final item in sale.items) {
+        add(item.productId, -item.quantity);
       }
     }
     for (final saleReturn in _saleReturns) {
-      for (final item
-          in saleReturn.items.where((i) => i.productId == id && i.restocked)) {
-        balance += item.quantity;
+      for (final item in saleReturn.items) {
+        if (item.restocked) add(item.productId, item.quantity);
       }
     }
-    return balance;
+    balances.removeWhere((id, _) => !opening.contains(id));
+    return _ledgerBalanceCache = balances;
   }
 
   StockAdjustment? _adjustment(

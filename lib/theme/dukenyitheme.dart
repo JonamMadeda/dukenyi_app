@@ -3,7 +3,11 @@ import 'package:material_ui/material_ui.dart';
 import 'dukenyicolors.dart';
 
 class DukenyiTheme {
-  static ThemeData get light => ThemeData(
+  static ThemeData? _light;
+
+  // Built once: constructing ThemeData (incl. ColorScheme.fromSeed) on
+  // every access re-ran on each MaterialApp build.
+  static ThemeData get light => _light ??= ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
           seedColor: DukenyiColors.primary,

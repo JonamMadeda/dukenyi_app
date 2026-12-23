@@ -3,8 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../theme/dukenyicolors.dart';
 import '../repositories/shop_store.dart';
 
+final _thousandsSeparator = RegExp(r'\B(?=(\d{3})+(?!\d))');
+
 String money(int amount) =>
-    'KSh ${amount.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',')}';
+    'KSh ${amount.toString().replaceAllMapped(_thousandsSeparator, (_) => ',')}';
 String dateLabel(DateTime d) =>
     '${d.day}/${d.month}  ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 

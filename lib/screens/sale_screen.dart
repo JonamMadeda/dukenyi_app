@@ -153,12 +153,15 @@ class _SaleScreenState extends State<SaleScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.syncService == null
-      ? _buildPos(context)
-      : ListenableBuilder(
-          listenable: widget.syncService!,
-          builder: (context, _) => _buildPos(context),
-        );
+  Widget build(BuildContext context) => ListenableBuilder(
+        // Rebuild on store changes (sales, stock, prices) as well as sync
+        // status changes; previously this relied on the scaffold-level
+        // builder in main that rebuilt every tab on any change.
+        listenable: widget.syncService == null
+            ? widget.store
+            : Listenable.merge([widget.store, widget.syncService!]),
+        builder: (context, _) => _buildPos(context),
+      );
 
   Widget _buildPos(BuildContext context) {
     final products = widget.store.products;
@@ -193,7 +196,7 @@ class _SaleScreenState extends State<SaleScreen> {
     }).toList();
     final outOfStockCount = products.where((p) => p.quantity <= 0).length;
     final count = cart.values.fold<int>(0, (a, b) => a + b);
-    final pendingSyncCount = widget.store.pendingEvents().length;
+    final pendingSyncCount = widget.store.pendingEventCount;
     final syncStatus = widget.syncService?.status;
     final lastSyncAt = syncStatus?.lastPushAt;
     final syncIsStale = widget.syncService != null &&

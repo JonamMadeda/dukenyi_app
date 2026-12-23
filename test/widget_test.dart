@@ -18,7 +18,7 @@ void main() {
     expect(bar.selectedIndex, 0);
     expect(
       bar.destinations.cast<NavigationDestination>().map((d) => d.label),
-      ['Summary', 'POS', 'Sales', 'Stock'],
+      ['Summary', 'Sales', 'Stock', 'Chat'],
     );
     await tester.tap(find.descendant(
       of: find.byType(NavigationBar),
@@ -135,13 +135,21 @@ void main() {
     expect(find.text('5 items'), findsOneWidget);
     await tester.tap(find.text('Products').first);
     await tester.pumpAndSettle();
+    // The whole page scrolls now, with pagination at the bottom.
+    await tester.drag(find.byType(ListView).first, const Offset(0, -1200));
+    await tester.pumpAndSettle();
     expect(find.text('1–15 of 50 products'), findsOneWidget);
     expect(find.text('Product 14'), findsNothing);
     await tester.tap(find.byTooltip('Next page'));
     await tester.pumpAndSettle();
-    expect(find.text('16–30 of 50 products'), findsOneWidget);
+    // Changing page returns to the top, so page 2 starts here.
     expect(find.text('16'), findsOneWidget);
     expect(find.text('Product 14'), findsOneWidget);
+    await tester.drag(find.byType(ListView).first, const Offset(0, -1200));
+    await tester.pumpAndSettle();
+    expect(find.text('16–30 of 50 products'), findsOneWidget);
+    await tester.drag(find.byType(ListView).first, const Offset(0, 1200));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Sort products'));
     await tester.pumpAndSettle();
     expect(find.text('Name A–Z'), findsOneWidget);
@@ -156,7 +164,13 @@ void main() {
     ));
     await tester.pumpAndSettle();
     final restockAction = find.byTooltip('Restock Maize Flour 2kg');
+    // The whole page scrolls now; bring the row into view by scrolling
+    // the page itself (ensureVisible only scrolls the table's
+    // horizontal scroller here).
+    await tester.drag(find.byType(ListView).first, const Offset(0, -1200));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(restockAction);
+    await tester.pumpAndSettle();
     await tester.tap(restockAction);
     await tester.pumpAndSettle();
     expect(find.text('Restock Maize Flour 2kg'), findsOneWidget);
@@ -167,6 +181,9 @@ void main() {
     await tester.tap(find.text('Save restock'));
     await tester.pumpAndSettle();
     expect(find.text('27'), findsOneWidget);
+    // Header scrolled away with the page; scroll back to the top for it.
+    await tester.drag(find.byType(ListView).first, const Offset(0, 1200));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Stock history and tools'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Restock history'));
@@ -177,7 +194,8 @@ void main() {
   testWidgets('mobile checkout records a sale with adjusted quantities',
       (tester) async {
     await tester.pumpWidget(const DukenyiApp());
-    await tester.tap(find.text('POS'));
+    // POS no longer has a nav destination; it opens from Summary.
+    await tester.tap(find.text('Open POS'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Maize Flour 2kg'));
     await tester.pump();
@@ -241,7 +259,8 @@ void main() {
     );
     addTearDown(store.dispose);
     await tester.pumpWidget(DukenyiApp(store: store));
-    await tester.tap(find.text('POS'));
+    // POS no longer has a nav destination; it opens from Summary.
+    await tester.tap(find.text('Open POS'));
     await tester.pumpAndSettle();
 
     expect(find.text('USB-C cable'), findsOneWidget);
@@ -279,7 +298,8 @@ void main() {
     );
     addTearDown(store.dispose);
     await tester.pumpWidget(DukenyiApp(store: store));
-    await tester.tap(find.text('POS'));
+    // POS no longer has a nav destination; it opens from Summary.
+    await tester.tap(find.text('Open POS'));
     await tester.pumpAndSettle();
     await tester.tap(find.text(product.name));
     await tester.pump();
@@ -344,7 +364,7 @@ void main() {
     expect(find.text('Total sales'), findsNothing);
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bar.destinations.cast<NavigationDestination>().map((d) => d.label),
-        ['Summary', 'POS', 'Restock list']);
+        ['Summary', 'Restock list', 'Chat']);
     await tester.tap(find.text('Restock list'));
     await tester.pumpAndSettle();
     expect(find.text('Milk 500ml'), findsOneWidget);

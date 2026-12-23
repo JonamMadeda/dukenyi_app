@@ -260,14 +260,22 @@ class ShopSyncService extends ChangeNotifier {
       _finishSynced(serverGeneration, prefs, metaUpdatedAt: meta.updatedAt);
       return _status;
     } on NeonApiException catch (e) {
-      _setError(e.statusCode == 409
-          ? 'The cloud copy changed on another device. It will merge on '
-              'the next sync — keep this phone open if you can.'
-          : 'Cloud backup is waiting for a connection. Sales stay saved '
-              'on this phone.');
+      _setError(switch (e.statusCode) {
+        409 => 'The cloud copy changed on another device. It will merge on '
+            'the next sync — keep this phone open if you can.',
+        401 || 403 => 'Your sign-in has expired, so cloud backup paused. '
+            'Sign out and sign in again, then tap Sync now. '
+            'Sales stay saved on this phone.',
+        _ => 'Cloud backup was rejected by the server '
+            '(HTTP ${e.statusCode}: ${e.message}). Sales stay saved on '
+            'this phone; tap Sync now again, and quote that message to '
+            'support if it keeps happening.',
+      });
       return _status;
     } catch (_) {
-      _setError('Cloud backup did not finish. Sales stay saved on this phone.');
+      // Timeouts and socket failures land here.
+      _setError('Cloud backup is waiting for a connection. '
+          'Sales stay saved on this phone.');
       return _status;
     }
   }
@@ -460,8 +468,7 @@ class ShopSyncService extends ChangeNotifier {
   }
 
   /// Lists cloud versions (metadata) for the restore picker.
-  Future<List<NeonSnapshotVersion>> listCloudVersions(
-      {int limit = 200}) async {
+  Future<List<NeonSnapshotVersion>> listCloudVersions({int limit = 200}) async {
     final token = await _api.fetchToken();
     return _api.listSnapshotVersions(token, shopId, limit: limit);
   }

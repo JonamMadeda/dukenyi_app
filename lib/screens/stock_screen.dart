@@ -24,6 +24,7 @@ class StockScreen extends StatefulWidget {
 class _StockScreenState extends State<StockScreen> {
   static const _pageSize = 15;
   final _searchController = TextEditingController();
+  final _scrollController = ScrollController();
   String query = '';
   _StockFilter filter = _StockFilter.all;
   _StockSort sort = _StockSort.stock;
@@ -32,6 +33,7 @@ class _StockScreenState extends State<StockScreen> {
   @override
   void dispose() {
     _searchController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -332,7 +334,12 @@ class _StockScreenState extends State<StockScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) => _buildStock(context),
+      );
+
+  Widget _buildStock(BuildContext context) {
     final allProducts = widget.store.products;
     final lowCount =
         allProducts.where((p) => p.isLowStock && p.quantity > 0).length;
@@ -374,284 +381,295 @@ class _StockScreenState extends State<StockScreen> {
     final pageStart = currentPage * _pageSize;
     final visibleProducts = products.skip(pageStart).take(_pageSize).toList();
     return Scaffold(
-      body: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Stock management',
-                        style: Theme.of(context)
-                            .textTheme
-                            .headlineSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      Text(
-                        'Inventory levels and replenishment',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: DukenyiColors.textSecondary,
-                            ),
-                      ),
-                    ],
-                  ),
-                ),
-                PopupMenuButton<String>(
-                  tooltip: 'Stock history and tools',
-                  onSelected: (action) {
-                    if (action == 'receipts') showRestockHistory();
-                    if (action == 'movements') _openStockMovements();
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'receipts',
-                      child: _StockMenuItem(
-                        icon: Icons.history,
-                        title: 'Restock history',
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'movements',
-                      child: _StockMenuItem(
-                        icon: Icons.swap_vert,
-                        title: 'Stock movements',
-                      ),
-                    ),
-                  ],
-                  child: const Padding(
-                    padding: EdgeInsets.all(10),
-                    child: Icon(Icons.more_vert),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                if (widget.role == UserRole.owner)
-                  FilledButton.icon(
-                    onPressed: () => edit(),
-                    icon: const Icon(Icons.add, size: 19),
-                    label: const Text('Add product'),
-                  ),
-                OutlinedButton.icon(
-                  onPressed: _openPurchaseOrders,
-                  icon: const Icon(Icons.local_shipping_outlined, size: 19),
-                  label: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text('Orders'),
-                      if (incomingOrders > 0) ...[
-                        const SizedBox(width: 6),
-                        BadgeLabel('$incomingOrders'),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: _StockMetric(
-                    label: 'Products',
-                    value: '${allProducts.length}',
-                    selected: filter == _StockFilter.all,
-                    onTap: () => setState(() {
-                      filter = _StockFilter.all;
-                      _page = 0;
-                    }),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _StockMetric(
-                    label: 'Low stock',
-                    value: '$lowCount',
-                    color: DukenyiColors.accent,
-                    selected: filter == _StockFilter.low,
-                    onTap: () => setState(() {
-                      filter = _StockFilter.low;
-                      _page = 0;
-                    }),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _StockMetric(
-                    label: 'Out of stock',
-                    value: '$outCount',
-                    color: DukenyiColors.error,
-                    selected: filter == _StockFilter.out,
-                    onTap: () => setState(() {
-                      filter = _StockFilter.out;
-                      _page = 0;
-                    }),
-                  ),
-                ),
-              ],
-            ),
-            if (conflicts > 0)
-              Container(
-                margin: const EdgeInsets.only(top: 10),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                decoration: BoxDecoration(
-                  color: DukenyiColors.error.withValues(alpha: .08),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: DukenyiColors.error.withValues(alpha: .25),
-                  ),
-                ),
-                child: Row(
+      // The whole page is one scroll surface: header, metrics, search and
+      // the (max 15-item) inventory list scroll together, with pagination
+      // as the last item at the bottom.
+      body: ListView(
+        controller: _scrollController,
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.warning_amber_rounded,
-                        color: DukenyiColors.error, size: 19),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '$conflicts stock ${conflicts == 1 ? 'conflict' : 'conflicts'} need review',
-                        style: const TextStyle(
-                          color: DukenyiColors.error,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+                    Text(
+                      'Stock management',
+                      style: Theme.of(context)
+                          .textTheme
+                          .headlineSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      'Inventory levels and replenishment',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: DukenyiColors.textSecondary,
+                          ),
                     ),
                   ],
                 ),
               ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _searchController,
-                    onChanged: (value) => setState(() {
-                      query = value.trim();
-                      _page = 0;
-                    }),
-                    decoration: InputDecoration(
-                      hintText: 'Search inventory',
-                      prefixIcon: const Icon(Icons.search),
-                      suffixIcon: query.isEmpty
-                          ? null
-                          : IconButton(
-                              tooltip: 'Clear search',
-                              onPressed: () => setState(() {
-                                _searchController.clear();
-                                query = '';
-                                _page = 0;
-                              }),
-                              icon: const Icon(Icons.close),
-                            ),
+              PopupMenuButton<String>(
+                tooltip: 'Stock history and tools',
+                onSelected: (action) {
+                  if (action == 'receipts') showRestockHistory();
+                  if (action == 'movements') _openStockMovements();
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'receipts',
+                    child: _StockMenuItem(
+                      icon: Icons.history,
+                      title: 'Restock history',
                     ),
                   ),
+                  PopupMenuItem(
+                    value: 'movements',
+                    child: _StockMenuItem(
+                      icon: Icons.swap_vert,
+                      title: 'Stock movements',
+                    ),
+                  ),
+                ],
+                child: const Padding(
+                  padding: EdgeInsets.all(10),
+                  child: Icon(Icons.more_vert),
                 ),
-                const SizedBox(width: 8),
-                PopupMenuButton<_StockSort>(
-                  tooltip: 'Sort products',
-                  initialValue: sort,
-                  onSelected: (value) => setState(() {
-                    sort = value;
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (widget.role == UserRole.owner)
+                FilledButton.icon(
+                  onPressed: () => edit(),
+                  icon: const Icon(Icons.add, size: 19),
+                  label: const Text('Add product'),
+                ),
+              OutlinedButton.icon(
+                onPressed: _openPurchaseOrders,
+                icon: const Icon(Icons.local_shipping_outlined, size: 19),
+                label: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Orders'),
+                    if (incomingOrders > 0) ...[
+                      const SizedBox(width: 6),
+                      BadgeLabel('$incomingOrders'),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _StockMetric(
+                  label: 'Products',
+                  value: '${allProducts.length}',
+                  selected: filter == _StockFilter.all,
+                  onTap: () => setState(() {
+                    filter = _StockFilter.all;
                     _page = 0;
                   }),
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: _StockSort.stock,
-                      child: Text('Lowest stock first'),
-                    ),
-                    PopupMenuItem(
-                      value: _StockSort.name,
-                      child: Text('Name A–Z'),
-                    ),
-                    PopupMenuItem(
-                      value: _StockSort.highest,
-                      child: Text('Highest stock first'),
-                    ),
-                  ],
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: DukenyiColors.border),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.sort, size: 19),
-                        SizedBox(width: 6),
-                        Text('Sort'),
-                      ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _StockMetric(
+                  label: 'Low stock',
+                  value: '$lowCount',
+                  color: DukenyiColors.accent,
+                  selected: filter == _StockFilter.low,
+                  onTap: () => setState(() {
+                    filter = _StockFilter.low;
+                    _page = 0;
+                  }),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _StockMetric(
+                  label: 'Out of stock',
+                  value: '$outCount',
+                  color: DukenyiColors.error,
+                  selected: filter == _StockFilter.out,
+                  onTap: () => setState(() {
+                    filter = _StockFilter.out;
+                    _page = 0;
+                  }),
+                ),
+              ),
+            ],
+          ),
+          if (conflicts > 0)
+            Container(
+              margin: const EdgeInsets.only(top: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: DukenyiColors.error.withValues(alpha: .08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: DukenyiColors.error.withValues(alpha: .25),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded,
+                      color: DukenyiColors.error, size: 19),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '$conflicts stock ${conflicts == 1 ? 'conflict' : 'conflicts'} need review',
+                      style: const TextStyle(
+                        color: DukenyiColors.error,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    filter == _StockFilter.all
-                        ? 'Inventory'
-                        : filter == _StockFilter.low
-                            ? 'Low-stock items'
-                            : 'Out-of-stock items',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _searchController,
+                  onChanged: (value) => setState(() {
+                    query = value.trim();
+                    _page = 0;
+                  }),
+                  decoration: InputDecoration(
+                    hintText: 'Search inventory',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            onPressed: () => setState(() {
+                              _searchController.clear();
+                              query = '';
+                              _page = 0;
+                            }),
+                            icon: const Icon(Icons.close),
+                          ),
                   ),
                 ),
-                Text(
-                  '${products.length} ${products.length == 1 ? 'item' : 'items'}',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: DukenyiColors.textSecondary,
+              ),
+              const SizedBox(width: 8),
+              PopupMenuButton<_StockSort>(
+                tooltip: 'Sort products',
+                initialValue: sort,
+                onSelected: (value) => setState(() {
+                  sort = value;
+                  _page = 0;
+                }),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: _StockSort.stock,
+                    child: Text('Lowest stock first'),
+                  ),
+                  PopupMenuItem(
+                    value: _StockSort.name,
+                    child: Text('Name A–Z'),
+                  ),
+                  PopupMenuItem(
+                    value: _StockSort.highest,
+                    child: Text('Highest stock first'),
+                  ),
+                ],
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: DukenyiColors.border),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.sort, size: 19),
+                      SizedBox(width: 6),
+                      Text('Sort'),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  filter == _StockFilter.all
+                      ? 'Inventory'
+                      : filter == _StockFilter.low
+                          ? 'Low-stock items'
+                          : 'Out-of-stock items',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
                       ),
                 ),
-              ],
-            ),
-            Expanded(
-              child: products.isEmpty
-                  ? EmptyState(
-                      query.isNotEmpty
-                          ? 'No products match “$query”.'
-                          : filter == _StockFilter.low
-                              ? 'No low-stock products.'
-                              : filter == _StockFilter.out
-                                  ? 'No products are out of stock.'
-                                  : 'No products yet. Add your first product.',
-                    )
-                  : _StockTable(
-                      products: visibleProducts,
-                      startNumber: pageStart + 1,
-                      role: widget.role,
-                      ledgerBalanceFor: widget.store.stockLedgerBalance,
-                      onRestock: restock,
-                      onAdjust: adjust,
-                      onEdit: edit,
-                    ),
-            ),
-            if (products.length > _pageSize)
-              _StockPagination(
-                start: pageStart + 1,
-                end: (pageStart + _pageSize).clamp(0, products.length),
-                total: products.length,
-                page: currentPage,
-                pageCount: pageCount,
-                onPrevious: () => setState(() => _page = currentPage - 1),
-                onNext: () => setState(() => _page = currentPage + 1),
               ),
-          ],
-        ),
+              Text(
+                '${products.length} ${products.length == 1 ? 'item' : 'items'}',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: DukenyiColors.textSecondary,
+                    ),
+              ),
+            ],
+          ),
+          if (products.isEmpty)
+            EmptyState(
+              query.isNotEmpty
+                  ? 'No products match “$query”.'
+                  : filter == _StockFilter.low
+                      ? 'No low-stock products.'
+                      : filter == _StockFilter.out
+                          ? 'No products are out of stock.'
+                          : 'No products yet. Add your first product.',
+            )
+          else
+            _StockTable(
+              products: visibleProducts,
+              startNumber: pageStart + 1,
+              role: widget.role,
+              ledgerBalanceFor: widget.store.stockLedgerBalance,
+              onRestock: restock,
+              onAdjust: adjust,
+              onEdit: edit,
+            ),
+          if (products.length > _pageSize)
+            _StockPagination(
+              start: pageStart + 1,
+              end: (pageStart + _pageSize).clamp(0, products.length),
+              total: products.length,
+              page: currentPage,
+              pageCount: pageCount,
+              onPrevious: () {
+                setState(() => _page = currentPage - 1);
+                // Pagination sits at the bottom of the page; return to
+                // the top so the new page's first items are visible.
+                if (_scrollController.hasClients) {
+                  _scrollController.jumpTo(0);
+                }
+              },
+              onNext: () {
+                setState(() => _page = currentPage + 1);
+                if (_scrollController.hasClients) {
+                  _scrollController.jumpTo(0);
+                }
+              },
+            ),
+        ],
       ),
     );
   }
@@ -753,35 +771,36 @@ class _StockTable extends StatelessWidget {
     required this.onEdit,
   });
 
+  // Horizontal-only scrolling for the wide table. Vertical scrolling is
+  // the page's (see _buildStock), so the table sizes to its rows and the
+  // page scrolls through all of them.
   @override
   Widget build(BuildContext context) => SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.only(top: 4, bottom: 12),
-          child: DataTable(
-            headingRowHeight: 36,
-            dataRowMinHeight: 50,
-            dataRowMaxHeight: 68,
-            horizontalMargin: 8,
-            columnSpacing: 12,
-            columns: const [
-              DataColumn(
-                label: SizedBox(
-                  width: 48,
-                  child: Center(child: Text('#')),
-                ),
+        padding: const EdgeInsets.only(top: 4, bottom: 12),
+        child: DataTable(
+          headingRowHeight: 36,
+          dataRowMinHeight: 50,
+          dataRowMaxHeight: 68,
+          horizontalMargin: 8,
+          columnSpacing: 12,
+          columns: const [
+            DataColumn(
+              label: SizedBox(
+                width: 48,
+                child: Center(child: Text('#')),
               ),
-              DataColumn(label: Text('PRODUCT')),
-              DataColumn(label: Text('ON HAND')),
-              DataColumn(label: Text('STOCK STATUS')),
-              DataColumn(label: Text('UNIT PRICE')),
-              DataColumn(label: Text('ACTIONS')),
-            ],
-            rows: [
-              for (var index = 0; index < products.length; index++)
-                _productRow(context, products[index], index),
-            ],
-          ),
+            ),
+            DataColumn(label: Text('PRODUCT')),
+            DataColumn(label: Text('ON HAND')),
+            DataColumn(label: Text('STOCK STATUS')),
+            DataColumn(label: Text('UNIT PRICE')),
+            DataColumn(label: Text('ACTIONS')),
+          ],
+          rows: [
+            for (var index = 0; index < products.length; index++)
+              _productRow(context, products[index], index),
+          ],
         ),
       );
 

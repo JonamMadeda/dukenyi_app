@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
 
 // Generates one year of realistic shop trading (deterministic seed),
@@ -6,6 +7,13 @@ import pg from "pg";
 // normalized tables (products/sales/…) and as the app ShopSnapshot JSON
 // (shop_snapshots row for the dev owner's shop, pulled by the Flutter
 // app on sign-in -- see lib/main.dart). Accounts in app_users are kept.
+//
+// The catalog mirrors the app's electronics demo seed
+// (lib/repositories/seed/electronics_products.dart) -- keep them in sync.
+// The snapshot is published as a NEW GENERATION (version row + pointer
+// generation/hash bump, old shop events superseded) so signed-in devices
+// adopt it by whole-shop replacement at their next sync instead of
+// union-merging it with whatever they already hold.
 function mulberry32(seed) {
   let a = seed >>> 0;
   return function () {
@@ -26,23 +34,88 @@ const fmtLocal = (d) =>
 const dayStamp = (d) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
 
 // id, name, baseBuy, baseSell, sampleQty, threshold, popularity weight, target multiplier
+// Ported from lib/repositories/seed/electronics_products.dart (name/buy/
+// sell/qty/threshold/target); weight/targetMult are derived for the
+// simulation (popular small accessories sell more often).
 const catalog = [
-  ["p0", "Maize Flour 2kg", 125, 155, 24, 5, 2, 9],
-  ["p1", "Cooking Oil 1L", 210, 260, 14, 4, 1, 7],
-  ["p2", "Sugar 1kg", 105, 130, 18, 5, 2, 8],
-  ["p3", "Milk 500ml", 45, 60, 8, 8, 2, 2.2],
-  ["p4", "Bread", 48, 65, 12, 4, 2, 2.5],
-  ["p5", "Eggs", 14, 20, 45, 10, 2, 2.5],
-  ["p6", "Tea Leaves 250g", 110, 140, 9, 3, 1, 6],
-  ["p7", "Bar Soap", 65, 85, 4, 5, 1, 7],
-  ["p8", "Airtime 50", 48, 50, 30, 5, 1, 8],
-  ["p9", "Rice 1kg", 145, 185, 16, 4, 2, 7],
-  ["p10", "Salt 1kg", 28, 40, 11, 3, 1, 8],
-  ["p11", "Soda 500ml", 45, 60, 6, 6, 1, 4],
-  ["p12", "Wheat Flour 2kg", 115, 145, 13, 4, 1, 7],
-  ["p13", "Green Grams 1kg", 125, 165, 10, 3, 1, 7],
+  ["electronics-001", "Smartphone 64GB", 11200, 13900, 4, 2, 1, 4],
+  ["electronics-002", "Smartphone 128GB", 16800, 20500, 2, 3, 1, 3.5],
+  ["electronics-003", "Android tablet 8-inch", 9800, 12400, 0, 2, 1, 3],
+  ["electronics-004", "LTE mobile hotspot", 4200, 5600, 7, 2, 1, 4],
+  ["electronics-005", "Feature phone dual SIM", 1250, 1750, 14, 4, 1, 4],
+  ["electronics-006", "Smartwatch basic", 2450, 3300, 1, 2, 1, 4],
+  ["electronics-007", "Android tablet 10-inch", 14800, 18400, 0, 2, 1, 3],
+  ["electronics-008", "Refurbished smartphone 64GB", 7800, 9900, 3, 2, 1, 4],
+  ["electronics-009", "E-reader 6-inch", 9200, 11600, 5, 1, 1, 4],
+  ["electronics-010", "Kids learning tablet", 6200, 7900, 2, 2, 1, 3],
+  ["electronics-011", "Smartphone screen protector", 180, 350, 28, 8, 2, 4],
+  ["electronics-012", "Universal phone case", 260, 500, 35, 10, 2, 4],
+  ["electronics-013", "USB-C wall charger 20W", 620, 950, 9, 8, 3, 4],
+  ["electronics-014", "USB-C wall charger 33W", 980, 1450, 3, 5, 2, 4],
+  ["electronics-015", "USB-A wall charger", 380, 650, 16, 6, 2, 4],
+  ["electronics-016", "USB-C cable 1m", 180, 350, 24, 10, 3, 4],
+  ["electronics-017", "USB-C cable 2m", 260, 450, 8, 6, 2, 4],
+  ["electronics-018", "Lightning cable 1m", 320, 550, 2, 5, 2, 4],
+  ["electronics-019", "Micro-USB cable 1m", 150, 280, 0, 8, 2, 4],
+  ["electronics-020", "3-in-1 charging cable", 300, 520, 12, 6, 2, 4],
+  ["electronics-021", "Power bank 10000mAh", 1250, 1850, 7, 5, 3, 4],
+  ["electronics-022", "Power bank 20000mAh", 2250, 3150, 2, 4, 2, 4],
+  ["electronics-023", "Wireless charging pad", 780, 1200, 5, 3, 2, 4],
+  ["electronics-024", "Car phone charger", 420, 700, 11, 5, 2, 4],
+  ["electronics-025", "Bluetooth selfie remote", 250, 450, 0, 3, 2, 4],
+  ["electronics-026", "Phone holder adjustable", 350, 600, 13, 5, 2, 4],
+  ["electronics-027", "Wired earphones with mic", 280, 480, 17, 8, 3, 4],
+  ["electronics-028", "USB-C earphones", 420, 700, 6, 5, 2, 4],
+  ["electronics-029", "Laptop 8GB 256GB SSD", 36500, 42900, 3, 2, 1, 3],
+  ["electronics-030", "Laptop 8GB 512GB SSD", 42800, 49900, 1, 2, 1, 3],
+  ["electronics-031", "Laptop 16GB 512GB SSD", 58900, 67900, 0, 1, 1, 4],
+  ["electronics-032", "Refurbished laptop 8GB", 24800, 29900, 2, 2, 1, 3],
+  ["electronics-033", "Wireless mouse", 520, 850, 12, 6, 3, 4],
+  ["electronics-034", "USB wired mouse", 280, 480, 18, 8, 1, 4],
+  ["electronics-035", "Wireless keyboard", 950, 1450, 4, 4, 1, 4],
+  ["electronics-036", "USB wired keyboard", 620, 950, 7, 4, 1, 4],
+  ["electronics-037", "Laptop sleeve 14-inch", 680, 1050, 6, 3, 1, 4],
+  ["electronics-038", "Laptop sleeve 15-inch", 780, 1200, 2, 3, 1, 4],
+  ["electronics-039", "USB flash drive 32GB", 420, 700, 15, 6, 3, 4],
+  ["electronics-040", "USB flash drive 64GB", 650, 980, 8, 5, 1, 4],
+  ["electronics-041", "Portable SSD 512GB", 5200, 6500, 1, 2, 1, 3],
+  ["electronics-042", "Memory card 64GB", 520, 850, 0, 5, 1, 4],
+  ["electronics-043", "Bluetooth speaker compact", 1450, 2200, 8, 4, 3, 4],
+  ["electronics-044", "Bluetooth speaker large", 3400, 4600, 3, 3, 2, 4],
+  ["electronics-045", "Bluetooth headphones", 1850, 2750, 5, 4, 2, 4],
+  ["electronics-046", "Wired over-ear headphones", 1100, 1650, 7, 4, 2, 4],
+  ["electronics-047", "Wireless earbuds basic", 1250, 1950, 9, 5, 3, 4],
+  ["electronics-048", "Wireless earbuds premium", 2850, 3900, 2, 3, 2, 4],
+  ["electronics-049", "FM radio rechargeable", 950, 1450, 4, 3, 2, 4],
+  ["electronics-050", "Portable voice recorder", 2100, 2900, 0, 2, 2, 4],
+  ["electronics-051", "HDMI cable 2m", 320, 550, 11, 5, 2, 4],
+  ["electronics-052", "HDMI cable 5m", 680, 1050, 3, 3, 2, 4],
+  ["electronics-053", "Surge protector 4-way", 950, 1450, 6, 4, 2, 4],
+  ["electronics-054", "Surge protector 6-way", 1450, 2050, 2, 3, 2, 4],
+  ["electronics-055", "Extension cable 5m", 780, 1200, 8, 4, 2, 4],
+  ["electronics-056", "Extension cable 10m", 1350, 1950, 1, 3, 3, 4],
+  ["electronics-057", "Rechargeable LED bulb", 380, 650, 14, 6, 2, 4],
+  ["electronics-058", "LED desk lamp USB", 980, 1450, 4, 3, 2, 4],
+  ["electronics-059", "Wi-Fi router N300", 1850, 2650, 3, 3, 3, 4],
+  ["electronics-060", "Wi-Fi router AC1200", 3450, 4600, 1, 2, 2, 4],
+  ["electronics-061", "Ethernet cable 5m", 280, 480, 8, 4, 1, 4],
+  ["electronics-062", "USB Wi-Fi adapter", 620, 950, 0, 3, 1, 4],
+  ["electronics-063", "Indoor security camera", 2850, 3900, 2, 2, 1, 4],
+  ["electronics-064", "Digital TV receiver", 1450, 2150, 5, 3, 1, 4],
+  ["electronics-065", "TV remote universal", 420, 700, 10, 4, 1, 4],
+  ["electronics-066", "HDMI streaming adapter", 1850, 2650, 3, 3, 3, 4],
+  ["electronics-067", "LED television 32-inch", 16800, 19900, 1, 1, 1, 4],
+  ["electronics-068", "LED television 43-inch", 28500, 32900, 0, 1, 1, 3],
+  ["electronics-069", "Electric kettle 1.7L", 1450, 2150, 6, 3, 1, 4],
+  ["electronics-070", "Rechargeable table fan", 2850, 3900, 2, 2, 1, 4],
+  ["electronics-071", "Digital weighing scale", 980, 1500, 4, 3, 1, 4],
+  ["electronics-072", "Game controller wired", 1250, 1850, 7, 3, 1, 4],
+  ["electronics-073", "Game controller wireless", 2450, 3400, 2, 3, 1, 4],
+  ["electronics-074", "Gaming headset", 1850, 2750, 3, 3, 1, 4],
+  ["electronics-075", "Webcam 1080p", 1450, 2150, 4, 3, 1, 4],
+  ["electronics-076", "USB-C multiport adapter", 1350, 2050, 1, 3, 1, 4],
 ];
-const perishable = new Set(["p3", "p4", "p5"]);
+const perishable = new Set(); // electronics are non-perishable
 const state = catalog.map(([id, name, buy, sell, sampleQty, threshold, weight, targetMult]) => ({
   id, name, baseBuy: buy, baseSell: sell, markup: sell / buy,
   buy, sell, threshold, weight, targetMult,
@@ -127,8 +200,7 @@ for (let offset = 0; offset < 365; offset++) {
         if (!p) break;
         chosen.add(p.id);
         let qty;
-        if (p.id === "p5") qty = ri(1, 6);
-        else if (perishable.has(p.id)) qty = ri(1, 3);
+        if (perishable.has(p.id)) qty = ri(1, 3);
         else qty = ri(1, 2) + (rand() < 0.06 ? ri(2, 5) : 0);
         qty = Math.min(qty, p.qty);
         if (qty <= 0) continue;
@@ -322,12 +394,61 @@ try {
         })),
       })),
     };
+    // Publish as a new generation (like the Function's snapshot push):
+    // version row + pointer generation/hash bump. Without the generation
+    // bump, signed-in devices keep their existing data and could even
+    // push it back over this snapshot; with it, they adopt this snapshot
+    // by whole-shop replacement at their next sync.
+    const genRes = await client.query(
+      "select generation from public.shop_snapshots where shop_id = $1",
+      [owner.shop_id]);
+    const newGeneration = (genRes.rows[0]?.generation ?? 0) + 1;
+    function canonicalJson(value) {
+      if (value === null || typeof value === "number" ||
+          typeof value === "string" || typeof value === "boolean") {
+        return JSON.stringify(value);
+      }
+      if (Array.isArray(value)) {
+        return `[${value.map(canonicalJson).join(",")}]`;
+      }
+      if (typeof value === "object") {
+        const keys = Object.keys(value).sort();
+        return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+      }
+      return "null";
+    }
+    const snapshotJson = JSON.stringify(snapshot);
+    const dataHash = createHash("sha256").update(canonicalJson(snapshot)).digest("hex");
+    const recordCounts = {};
+    for (const key of ["products", "sales", "saleReturns", "restocks",
+                       "purchaseOrders", "expenses", "adjustments", "closings", "counts"]) {
+      recordCounts[key] = Array.isArray(snapshot[key]) ? snapshot[key].length : 0;
+    }
+    const versionId = `seed-electronics-g${newGeneration}-${randomUUID()}`;
+    // Old-generation events are superseded by the new generation; drop
+    // the dev shop's so nothing from the previous catalog can replay.
     await client.query(
-      `insert into public.shop_snapshots (shop_id, data, updated_by, updated_at)
-       values ($1, $2, $3, now())
+      "delete from public.shop_events where shop_id = $1", [owner.shop_id]);
+    await client.query(
+      `insert into public.shop_snapshot_versions
+         (id, shop_id, data, data_hash, generation, schema_version,
+          record_counts, size_bytes, created_by, device_id)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [versionId, owner.shop_id, snapshotJson, dataHash, newGeneration,
+       snapshot.version, JSON.stringify(recordCounts),
+       Buffer.byteLength(snapshotJson), owner.user_id, null]);
+    await client.query(
+      `insert into public.shop_snapshots
+         (shop_id, data, updated_by, updated_at, generation,
+          latest_version_id, event_seq, data_hash)
+       values ($1, $2, $3, now(), $4, $5, 0, $6)
        on conflict (shop_id) do update
-         set data = excluded.data, updated_by = excluded.updated_by, updated_at = now()`,
-      [owner.shop_id, JSON.stringify(snapshot), owner.user_id]);
+         set data = excluded.data, updated_by = excluded.updated_by,
+             updated_at = now(), generation = excluded.generation,
+             latest_version_id = excluded.latest_version_id,
+             event_seq = excluded.event_seq, data_hash = excluded.data_hash`,
+      [owner.shop_id, snapshotJson, owner.user_id, newGeneration, versionId, dataHash]);
+    console.log(`Published electronics snapshot generation ${newGeneration} (${versionId}, hash ${dataHash.slice(0, 12)}...)`);
     await client.query("commit");
   } catch (error) {
     await client.query("rollback");

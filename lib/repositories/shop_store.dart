@@ -19,6 +19,9 @@ abstract class ShopStore
   /// Locally generated events not yet acknowledged by the cloud.
   List<ShopEvent> pendingEvents();
 
+  /// Number of pending events, without building the list. For UI builds.
+  int get pendingEventCount;
+
   /// Marks events as pushed to the cloud (removes them from pending).
   void markEventsSynced(Iterable<String> eventIds);
 

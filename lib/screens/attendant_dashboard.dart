@@ -54,7 +54,12 @@ class AttendantStockScreen extends StatelessWidget {
   const AttendantStockScreen({super.key, required this.store});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: store,
+        builder: (context, _) => _build(context),
+      );
+
+  Widget _build(BuildContext context) {
     final low = store.products.where((p) => p.isLowStock).toList()
       ..sort((a, b) => a.quantity.compareTo(b.quantity));
     return ListView(

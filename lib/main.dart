@@ -9,6 +9,7 @@ import 'neon/neon_config.dart';
 import 'neon/neon_session_store.dart';
 import 'screens/account_screen.dart';
 import 'screens/admin_dashboard_screen.dart';
+import 'screens/chat_screen.dart';
 import 'screens/auth_screen.dart';
 import 'repositories/mock/mock_shop_store.dart';
 import 'repositories/persistent_shop_store.dart';
@@ -348,9 +349,19 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
   late final ShopStore store = widget.store ?? MockShopStore();
   late UserRole role = widget.initialRole;
   int tab = 0;
-  static const titles = ['Dashboard', 'POS', 'Sales', 'Stock Management'];
+  static const titles = [
+    'Dashboard',
+    'POS',
+    'Sales',
+    'Stock Management',
+    'AI assistant',
+  ];
+
+  // Tab indices: 0 Summary, 1 POS, 2 Sales, 3 Stock, 4 Chat. POS (1) has
+  // no bottom-navigation destination anymore — it is opened from Summary
+  // ("Open POS") and Sales ("New sale") — so it is absent from visibleTabs.
   List<int> get visibleTabs =>
-      role == UserRole.owner ? const [0, 1, 2, 3] : const [0, 1, 3];
+      role == UserRole.owner ? const [0, 2, 3, 4] : const [0, 3, 4];
   bool _updatePrompted = false;
   bool _checkingForUpdate = false;
   Timer? _updateCheckTimer;
@@ -431,106 +442,111 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
         title: 'Dukenyi',
         debugShowCheckedModeBanner: false,
         theme: DukenyiTheme.light,
-        home: ListenableBuilder(
-          listenable: store,
-          builder: (context, _) => Scaffold(
-            appBar: AppBar(
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    'Dukenyi',
-                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
-                  ),
-                  Text(
-                    tab == 0
-                        ? (role == UserRole.owner
-                            ? 'Owner dashboard'
-                            : 'Attendant dashboard')
-                        : tab == 3 && role == UserRole.attendant
-                            ? 'Restock list'
-                            : titles[tab],
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ],
-              ),
-              actions: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: DukenyiColors.success,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.check_circle_outline,
-                        size: 14,
-                        color: Colors.white,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        widget.demoData ? 'Demo' : 'Local',
-                        style:
-                            const TextStyle(fontSize: 11, color: Colors.white),
-                      ),
-                    ],
-                  ),
+        // No ListenableBuilder around the whole scaffold: the app bar and
+        // nav bar don't depend on store data, and rebuilding them (plus
+        // every IndexedStack tab) on each store change dropped frames.
+        // Each tab screen subscribes to the store itself.
+        home: Scaffold(
+          appBar: AppBar(
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Dukenyi',
+                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
                 ),
-                if ((widget.demoData || widget.store == null) &&
-                    widget.neonSession == null)
-                  PopupMenuButton<UserRole>(
-                    tooltip: 'Preview role',
-                    icon: const Icon(Icons.visibility_outlined),
-                    initialValue: role,
-                    onSelected: (r) => setState(() {
-                      role = r;
-                      tab = 0;
-                    }),
-                    itemBuilder: (_) => [
-                      for (final r
-                          in UserRole.values.where((r) => r != UserRole.admin))
-                        PopupMenuItem(
-                          value: r,
-                          child:
-                              Text(r == UserRole.owner ? 'Owner' : 'Attendant'),
-                        ),
-                    ],
-                  ),
-                IconButton(
-                  tooltip: 'Account',
-                  icon: const Icon(Icons.account_circle_outlined),
-                  onPressed: () =>
-                      Navigator.of(context).push(MaterialPageRoute<void>(
-                    builder: (_) => AccountScreen(
-                      session: widget.neonSession,
-                      role: role,
-                      demoData: widget.demoData,
-                      store: store,
-                      neonApi: widget.neonApi,
-                      syncService: widget.syncService,
-                      showAttendantTools:
-                          widget.neonSession?.role == UserRole.owner,
-                      onSignOut: widget.onSignOut,
-                    ),
-                  )),
+                Text(
+                  tab == 0
+                      ? (role == UserRole.owner
+                          ? 'Owner dashboard'
+                          : 'Attendant dashboard')
+                      : tab == 3 && role == UserRole.attendant
+                          ? 'Restock list'
+                          : titles[tab],
+                  style: const TextStyle(fontSize: 12),
                 ),
               ],
             ),
-            body: IndexedStack(
-              index: tab,
-              children: [
-                SummaryScreen(
+            actions: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: DukenyiColors.success,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.check_circle_outline,
+                      size: 14,
+                      color: Colors.white,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      widget.demoData ? 'Demo' : 'Local',
+                      style: const TextStyle(fontSize: 11, color: Colors.white),
+                    ),
+                  ],
+                ),
+              ),
+              if ((widget.demoData || widget.store == null) &&
+                  widget.neonSession == null)
+                PopupMenuButton<UserRole>(
+                  tooltip: 'Preview role',
+                  icon: const Icon(Icons.visibility_outlined),
+                  initialValue: role,
+                  onSelected: (r) => setState(() {
+                    role = r;
+                    tab = 0;
+                  }),
+                  itemBuilder: (_) => [
+                    for (final r
+                        in UserRole.values.where((r) => r != UserRole.admin))
+                      PopupMenuItem(
+                        value: r,
+                        child:
+                            Text(r == UserRole.owner ? 'Owner' : 'Attendant'),
+                      ),
+                  ],
+                ),
+              IconButton(
+                tooltip: 'Account',
+                icon: const Icon(Icons.account_circle_outlined),
+                onPressed: () =>
+                    Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => AccountScreen(
+                    session: widget.neonSession,
+                    role: role,
+                    demoData: widget.demoData,
+                    store: store,
+                    neonApi: widget.neonApi,
+                    syncService: widget.syncService,
+                    showAttendantTools:
+                        widget.neonSession?.role == UserRole.owner,
+                    onSignOut: widget.onSignOut,
+                  ),
+                )),
+              ),
+            ],
+          ),
+          body: IndexedStack(
+            index: tab,
+            children: [
+              // RepaintBoundary per tab so scrolling/switching one tab
+              // doesn't repaint the others.
+              RepaintBoundary(
+                child: SummaryScreen(
                   store: store,
                   role: role,
                   onViewSales: () => setState(() => tab = 2),
                   onViewPos: () => setState(() => tab = 1),
                   onViewStock: () => setState(() => tab = 3),
                 ),
-                SaleScreen(
+              ),
+              RepaintBoundary(
+                child: SaleScreen(
                   store: store,
                   role: role,
                   syncService: widget.syncService,
@@ -538,51 +554,56 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                   operatorName: widget.neonSession?.displayName ??
                       widget.neonSession?.email,
                 ),
-                if (role == UserRole.owner)
-                  SalesHistoryScreen(
-                    store: store,
-                    role: role,
-                    operatorId: widget.neonSession?.userId,
-                    operatorName: widget.neonSession?.displayName ??
-                        widget.neonSession?.email,
-                    onOpenPos: () => setState(() => tab = 1),
-                  )
-                else
-                  const SizedBox.shrink(),
-                if (role == UserRole.owner)
-                  StockScreen(store: store, role: role)
-                else
-                  AttendantStockScreen(store: store),
-              ],
-            ),
-            bottomNavigationBar: NavigationBar(
-              selectedIndex: visibleTabs.indexOf(tab),
-              onDestinationSelected: (i) =>
-                  setState(() => tab = visibleTabs[i]),
-              destinations: [
+              ),
+              RepaintBoundary(
+                child: role == UserRole.owner
+                    ? SalesHistoryScreen(
+                        store: store,
+                        role: role,
+                        operatorId: widget.neonSession?.userId,
+                        operatorName: widget.neonSession?.displayName ??
+                            widget.neonSession?.email,
+                        onOpenPos: () => setState(() => tab = 1),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              RepaintBoundary(
+                child: role == UserRole.owner
+                    ? StockScreen(store: store, role: role)
+                    : AttendantStockScreen(store: store),
+              ),
+              const RepaintBoundary(child: ChatScreen()),
+            ],
+          ),
+          bottomNavigationBar: NavigationBar(
+            // POS (tab 1) has no destination; keep Summary highlighted
+            // while it is open (it is launched from Summary/Sales).
+            selectedIndex:
+                visibleTabs.contains(tab) ? visibleTabs.indexOf(tab) : 0,
+            onDestinationSelected: (i) => setState(() => tab = visibleTabs[i]),
+            destinations: [
+              const NavigationDestination(
+                icon: Icon(Icons.bar_chart_outlined),
+                selectedIcon: Icon(Icons.bar_chart),
+                label: 'Summary',
+              ),
+              if (role == UserRole.owner)
                 const NavigationDestination(
-                  icon: Icon(Icons.bar_chart_outlined),
-                  selectedIcon: Icon(Icons.bar_chart),
-                  label: 'Summary',
+                  icon: Icon(Icons.receipt_long_outlined),
+                  selectedIcon: Icon(Icons.receipt_long),
+                  label: 'Sales',
                 ),
-                const NavigationDestination(
-                  icon: Icon(Icons.shopping_cart_outlined),
-                  selectedIcon: Icon(Icons.shopping_cart),
-                  label: 'POS',
-                ),
-                if (role == UserRole.owner)
-                  const NavigationDestination(
-                    icon: Icon(Icons.receipt_long_outlined),
-                    selectedIcon: Icon(Icons.receipt_long),
-                    label: 'Sales',
-                  ),
-                NavigationDestination(
-                  icon: const Icon(Icons.inventory_2_outlined),
-                  selectedIcon: const Icon(Icons.inventory_2),
-                  label: role == UserRole.owner ? 'Stock' : 'Restock list',
-                ),
-              ],
-            ),
+              NavigationDestination(
+                icon: const Icon(Icons.inventory_2_outlined),
+                selectedIcon: const Icon(Icons.inventory_2),
+                label: role == UserRole.owner ? 'Stock' : 'Restock list',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.chat_bubble_outline),
+                selectedIcon: Icon(Icons.chat_bubble),
+                label: 'Chat',
+              ),
+            ],
           ),
         ),
       );

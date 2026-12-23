@@ -38,7 +38,12 @@ class _SummaryScreenState extends State<SummaryScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: widget.store,
+        builder: (context, _) => _buildSummary(context),
+      );
+
+  Widget _buildSummary(BuildContext context) {
     if (widget.role == UserRole.attendant) {
       return AttendantDashboard(
           store: widget.store,

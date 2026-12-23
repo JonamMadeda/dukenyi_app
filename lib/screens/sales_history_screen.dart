@@ -38,17 +38,21 @@ class SalesHistoryScreen extends StatefulWidget {
 }
 
 class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
+  static const _pageSize = 15;
   SalesPeriod period = SalesPeriod.all;
   DateTime anchor = DateTime.now();
   DateTimeRange? custom;
   String query = '';
   final searchController = TextEditingController();
+  final _scrollController = ScrollController();
   PaymentMethod? payment;
   SaleStatusFilter status = SaleStatusFilter.all;
+  int _page = 0;
 
   @override
   void dispose() {
     searchController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -103,6 +107,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     setState(() {
                       payment = selectedPayment;
                       status = selectedStatus;
+                      _page = 0;
                     });
                     Navigator.pop(context);
                   },
@@ -113,6 +118,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     setState(() {
                       payment = null;
                       status = SaleStatusFilter.all;
+                      _page = 0;
                     });
                     Navigator.pop(context);
                   },
@@ -169,7 +175,12 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
         lastDate: DateTime.now(),
         initialDateRange: custom,
       );
-      if (range != null && mounted) setState(() => custom = range);
+      if (range != null && mounted) {
+        setState(() {
+          custom = range;
+          _page = 0;
+        });
+      }
     } else {
       final date = await showDatePicker(
         context: context,
@@ -177,7 +188,12 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
         lastDate: DateTime.now(),
         initialDate: anchor,
       );
-      if (date != null && mounted) setState(() => anchor = date);
+      if (date != null && mounted) {
+        setState(() {
+          anchor = date;
+          _page = 0;
+        });
+      }
     }
   }
 
@@ -185,6 +201,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     setState(() {
       period = value;
       anchor = DateTime.now();
+      _page = 0;
       if (value == SalesPeriod.custom) {
         custom ??= DateTimeRange(
           start: DateTime(anchor.year, anchor.month, anchor.day),
@@ -274,9 +291,22 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final canPrevious = period != SalesPeriod.all &&
         period != SalesPeriod.custom &&
         !shifted(-1).isBefore(DateTime(2000));
+    final pageCount =
+        entries.isEmpty ? 1 : (entries.length + _pageSize - 1) ~/ _pageSize;
+    final currentPage = _page < 0
+        ? 0
+        : _page >= pageCount
+            ? pageCount - 1
+            : _page;
+    final pageStart = currentPage * _pageSize;
+    final visibleEntries = entries.skip(pageStart).take(_pageSize).toList();
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    // The whole page is one scroll surface (like Stock): header, period
+    // controls, search, summary and the (max 15-item) transaction list
+    // scroll together, with pagination as the last item at the bottom.
+    return ListView(
+      controller: _scrollController,
+      padding: const EdgeInsets.only(bottom: 16),
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
@@ -362,7 +392,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     tooltip: 'Previous period',
                     visualDensity: VisualDensity.compact,
                     onPressed: canPrevious
-                        ? () => setState(() => anchor = shifted(-1))
+                        ? () => setState(() {
+                              anchor = shifted(-1);
+                              _page = 0;
+                            })
                         : null,
                     icon: const Icon(Icons.chevron_left),
                   ),
@@ -381,7 +414,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     tooltip: 'Next period',
                     visualDensity: VisualDensity.compact,
                     onPressed: canNext
-                        ? () => setState(() => anchor = shifted(1))
+                        ? () => setState(() {
+                              anchor = shifted(1);
+                              _page = 0;
+                            })
                         : null,
                     icon: const Icon(Icons.chevron_right),
                   ),
@@ -397,7 +433,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               Expanded(
                 child: TextField(
                   controller: searchController,
-                  onChanged: (v) => setState(() => query = v),
+                  onChanged: (v) => setState(() {
+                    query = v;
+                    _page = 0;
+                  }),
                   decoration: InputDecoration(
                     hintText: 'Search products or sale reference',
                     prefixIcon: const Icon(Icons.search),
@@ -408,6 +447,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                             onPressed: () => setState(() {
                               searchController.clear();
                               query = '';
+                              _page = 0;
                             }),
                             icon: const Icon(Icons.close),
                           ),
@@ -481,102 +521,120 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               style: Theme.of(context).textTheme.titleLarge),
         ),
         const SizedBox(height: 8),
-        Expanded(
-          child: entries.isEmpty
-              ? _SalesEmptyState(
-                  filtered: term.isNotEmpty ||
-                      payment != null ||
-                      status != SaleStatusFilter.all,
-                  onClear: () => setState(() {
-                    period = SalesPeriod.all;
-                    anchor = DateTime.now();
-                    custom = null;
-                    query = '';
-                    searchController.clear();
-                    payment = null;
-                    status = SaleStatusFilter.all;
-                  }),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  itemCount: entries.length,
-                  itemBuilder: (context, index) {
-                    final entry = entries[index];
-                    final sale = entry.sale;
-                    if (sale == null) {
-                      final saleReturn = entry.saleReturn!;
-                      return _returnCard(
-                        saleReturn,
-                        salesById[saleReturn.saleId],
-                      );
-                    }
-                    final count = sale.items
-                        .fold<int>(0, (sum, item) => sum + item.quantity);
-                    return InkWell(
-                      onTap: () => showDetails(sale),
-                      borderRadius: BorderRadius.circular(16),
-                      child: ShopCard(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        '${fullDate(sale.createdAt.toLocal())} · ${timeLabel(sale.createdAt.toLocal())}',
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                      Text(
-                                        'Sale ${sale.reference} · $count ${count == 1 ? 'item' : 'items'}',
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          color: DukenyiColors.textSecondary,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                BadgeLabel(
-                                  sale.voided
-                                      ? 'Voided'
-                                      : sale.paymentMethod.label,
-                                  color: sale.voided
-                                      ? DukenyiColors.error
-                                      : DukenyiColors.primary,
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            Row(
-                              children: [
-                                Expanded(
-                                    child: Text(money(sale.total),
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 18,
-                                        ))),
-                                const SizedBox(width: 4),
-                                const Icon(
-                                  Icons.chevron_right,
-                                  size: 20,
-                                  color: DukenyiColors.textSecondary,
-                                ),
-                              ],
-                            ),
-                          ],
+        if (entries.isEmpty)
+          _SalesEmptyState(
+            filtered: term.isNotEmpty ||
+                payment != null ||
+                status != SaleStatusFilter.all,
+            onClear: () => setState(() {
+              period = SalesPeriod.all;
+              anchor = DateTime.now();
+              custom = null;
+              query = '';
+              searchController.clear();
+              payment = null;
+              status = SaleStatusFilter.all;
+              _page = 0;
+            }),
+          )
+        else
+          for (final entry in visibleEntries)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: _entryCard(entry, salesById),
+            ),
+        if (entries.length > _pageSize)
+          _SalesPagination(
+            start: pageStart + 1,
+            end: (pageStart + _pageSize).clamp(0, entries.length),
+            total: entries.length,
+            page: currentPage,
+            pageCount: pageCount,
+            onPrevious: () {
+              setState(() => _page = currentPage - 1);
+              // Pagination sits at the bottom of the page; return to the
+              // top so the new page's first items are visible.
+              if (_scrollController.hasClients) {
+                _scrollController.jumpTo(0);
+              }
+            },
+            onNext: () {
+              setState(() => _page = currentPage + 1);
+              if (_scrollController.hasClients) {
+                _scrollController.jumpTo(0);
+              }
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _entryCard(_SalesEntry entry, Map<String, Sale> salesById) {
+    final sale = entry.sale;
+    if (sale == null) {
+      final saleReturn = entry.saleReturn!;
+      return _returnCard(
+        saleReturn,
+        salesById[saleReturn.saleId],
+      );
+    }
+    final count = sale.items.fold<int>(0, (sum, item) => sum + item.quantity);
+    return InkWell(
+      onTap: () => showDetails(sale),
+      borderRadius: BorderRadius.circular(16),
+      child: ShopCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${fullDate(sale.createdAt.toLocal())} · ${timeLabel(sale.createdAt.toLocal())}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                    );
-                  },
+                      Text(
+                        'Sale ${sale.reference} · $count ${count == 1 ? 'item' : 'items'}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: DukenyiColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+                BadgeLabel(
+                  sale.voided ? 'Voided' : sale.paymentMethod.label,
+                  color:
+                      sale.voided ? DukenyiColors.error : DukenyiColors.primary,
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                Expanded(
+                    child: Text(money(sale.total),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 18,
+                        ))),
+                const SizedBox(width: 4),
+                const Icon(
+                  Icons.chevron_right,
+                  size: 20,
+                  color: DukenyiColors.textSecondary,
+                ),
+              ],
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 
@@ -984,6 +1042,47 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final saved = await persistChanges(context, widget.store);
     if (saved && mounted) showMessage(context, 'Return recorded.');
   }
+}
+
+class _SalesPagination extends StatelessWidget {
+  final int start;
+  final int end;
+  final int total;
+  final int page;
+  final int pageCount;
+  final VoidCallback onPrevious;
+  final VoidCallback onNext;
+
+  const _SalesPagination({
+    required this.start,
+    required this.end,
+    required this.total,
+    required this.page,
+    required this.pageCount,
+    required this.onPrevious,
+    required this.onNext,
+  });
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: Row(
+          children: [
+            Expanded(child: Text('$start–$end of $total transactions')),
+            IconButton(
+              tooltip: 'Previous page',
+              onPressed: page == 0 ? null : onPrevious,
+              icon: const Icon(Icons.chevron_left),
+            ),
+            Text('${page + 1} / $pageCount'),
+            IconButton(
+              tooltip: 'Next page',
+              onPressed: page + 1 >= pageCount ? null : onNext,
+              icon: const Icon(Icons.chevron_right),
+            ),
+          ],
+        ),
+      );
 }
 
 class _SalesEmptyState extends StatelessWidget {
