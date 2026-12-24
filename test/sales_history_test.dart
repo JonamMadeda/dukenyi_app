@@ -75,7 +75,8 @@ void main() {
       home: Scaffold(body: SalesHistoryScreen(store: store)),
     ));
 
-    await tester.tap(find.textContaining('Sale ${sale.reference}'));
+    // History is a table now: open the sale via its View action.
+    await tester.tap(find.byTooltip('View sale ${sale.reference}'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView).last, const Offset(0, -320));
     await tester.pumpAndSettle();

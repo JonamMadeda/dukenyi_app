@@ -199,9 +199,14 @@ class _SaleScreenState extends State<SaleScreen> {
     final pendingSyncCount = widget.store.pendingEventCount;
     final syncStatus = widget.syncService?.status;
     final lastSyncAt = syncStatus?.lastPushAt;
+    // Only warn when cloud sync genuinely needs attention: it errored, or
+    // nothing has synced for over a day. A merely-pending automatic sync
+    // (debounced push seconds away, or the initial sync still running)
+    // is normal operation and must not scare the user with a warning
+    // after every sale.
     final syncIsStale = widget.syncService != null &&
-        (lastSyncAt == null ||
-            DateTime.now().difference(lastSyncAt) > const Duration(hours: 24));
+        lastSyncAt != null &&
+        DateTime.now().difference(lastSyncAt) > const Duration(hours: 24);
     final syncNeedsAttention =
         syncStatus?.state == ShopSyncState.error || syncIsStale;
     final pendingSyncLabel = pendingSyncCount > 0
@@ -219,7 +224,7 @@ class _SaleScreenState extends State<SaleScreen> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
           child: TextField(
             controller: search,
             onChanged: (value) => setState(() => query = value),
@@ -244,7 +249,7 @@ class _SaleScreenState extends State<SaleScreen> {
         SizedBox(
           height: 44,
           child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 20),
             scrollDirection: Axis.horizontal,
             children: [
               for (final category in ['All', 'Popular', ...categories])
@@ -273,12 +278,6 @@ class _SaleScreenState extends State<SaleScreen> {
             message:
                 '${conflictProducts.length} product(s) need a stock count before selling.',
             isWarning: true,
-          ),
-        if (pendingSyncCount > 0 && !syncNeedsAttention)
-          _SaleNotice(
-            icon: Icons.cloud_upload_outlined,
-            message:
-                '$pendingSyncCount change(s) waiting to sync. Avoid selling the same stock offline on another device.',
           ),
         if (syncNeedsAttention)
           _SaleNotice(
@@ -312,13 +311,13 @@ class _SaleScreenState extends State<SaleScreen> {
                               ? 3
                               : 2;
                   return GridView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
                     keyboardDismissBehavior:
                         ScrollViewKeyboardDismissBehavior.onDrag,
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: columns,
-                      crossAxisSpacing: 10,
-                      mainAxisSpacing: 10,
+                      crossAxisSpacing: 14,
+                      mainAxisSpacing: 14,
                       mainAxisExtent: 124,
                     ),
                     itemCount: filtered.length,
@@ -343,7 +342,7 @@ class _SaleScreenState extends State<SaleScreen> {
           child: SafeArea(
             top: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
               child: Row(
                 children: [
                   Expanded(
@@ -411,7 +410,7 @@ class _ProductTile extends StatelessWidget {
       child: InkWell(
         onTap: available > 0 ? onAdd : null,
         child: Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -516,7 +515,7 @@ class _SaleNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        margin: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+        margin: const EdgeInsets.fromLTRB(20, 2, 20, 8),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           color: isWarning ? const Color(0xFFFFF1E2) : DukenyiColors.surface,

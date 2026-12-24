@@ -15,8 +15,8 @@ class ShopCard extends StatelessWidget {
   const ShopCard({super.key, required this.child});
   @override
   Widget build(BuildContext context) => Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(16),
+        margin: const EdgeInsets.only(bottom: 16),
+        padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
           color: DukenyiColors.surface,
           border: Border.all(color: DukenyiColors.border),

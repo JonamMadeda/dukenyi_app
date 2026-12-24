@@ -13,7 +13,7 @@ void main() {
     expect(find.text('Owner dashboard'), findsOneWidget);
     expect(find.text('Overview'), findsOneWidget);
     expect(find.byTooltip('Preview role'), findsOneWidget);
-    expect(find.byTooltip('Account'), findsOneWidget);
+    expect(find.byTooltip('Menu'), findsOneWidget);
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bar.selectedIndex, 0);
     expect(

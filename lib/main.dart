@@ -10,6 +10,7 @@ import 'neon/neon_session_store.dart';
 import 'screens/account_screen.dart';
 import 'screens/admin_dashboard_screen.dart';
 import 'screens/chat_screen.dart';
+import 'screens/shop_tools_screen.dart';
 import 'screens/auth_screen.dart';
 import 'repositories/mock/mock_shop_store.dart';
 import 'repositories/persistent_shop_store.dart';
@@ -511,23 +512,66 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                       ),
                   ],
                 ),
-              IconButton(
-                tooltip: 'Account',
-                icon: const Icon(Icons.account_circle_outlined),
-                onPressed: () =>
-                    Navigator.of(context).push(MaterialPageRoute<void>(
-                  builder: (_) => AccountScreen(
-                    session: widget.neonSession,
-                    role: role,
-                    demoData: widget.demoData,
-                    store: store,
-                    neonApi: widget.neonApi,
-                    syncService: widget.syncService,
-                    showAttendantTools:
-                        widget.neonSession?.role == UserRole.owner,
-                    onSignOut: widget.onSignOut,
+              PopupMenuButton<String>(
+                tooltip: 'Menu',
+                icon: const Icon(Icons.menu),
+                onSelected: (action) {
+                  // Push via the app navigator key: this build context sits
+                  // above the MaterialApp built below, so Navigator.of it
+                  // would not find a Navigator.
+                  final navigator = _navigatorKey.currentState;
+                  if (navigator == null) return;
+                  if (action == 'account') {
+                    navigator.push(MaterialPageRoute<void>(
+                      builder: (_) => AccountScreen(
+                        session: widget.neonSession,
+                        role: role,
+                        demoData: widget.demoData,
+                        store: store,
+                        neonApi: widget.neonApi,
+                        syncService: widget.syncService,
+                        showAttendantTools:
+                            widget.neonSession?.role == UserRole.owner,
+                        onSignOut: widget.onSignOut,
+                      ),
+                    ));
+                  } else if (action == 'shop_tools') {
+                    navigator.push(MaterialPageRoute<void>(
+                      builder: (_) => ShopToolsScreen(
+                        store: store,
+                        neonApi: widget.neonApi,
+                        syncService: widget.syncService,
+                        shopId: widget.neonSession?.shopId,
+                        demoData: widget.demoData,
+                        showAttendantTools:
+                            widget.neonSession?.role == UserRole.owner,
+                      ),
+                    ));
+                  }
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                    value: 'account',
+                    child: Row(
+                      children: [
+                        Icon(Icons.account_circle_outlined, size: 20),
+                        SizedBox(width: 12),
+                        Text('Account'),
+                      ],
+                    ),
                   ),
-                )),
+                  if (role == UserRole.owner)
+                    const PopupMenuItem(
+                      value: 'shop_tools',
+                      child: Row(
+                        children: [
+                          Icon(Icons.handyman_outlined, size: 20),
+                          SizedBox(width: 12),
+                          Text('Shop tools'),
+                        ],
+                      ),
+                    ),
+                ],
               ),
             ],
           ),

@@ -309,7 +309,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       padding: const EdgeInsets.only(bottom: 16),
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
           child: Row(
             children: [
               Expanded(
@@ -319,11 +319,6 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     Text(
                       'Sales history',
                       style: Theme.of(context).textTheme.headlineSmall,
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Review sales, returns and payments',
-                      style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
                 ),
@@ -338,7 +333,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
           child: Row(
             children: [
               PopupMenuButton<SalesPeriod>(
@@ -427,7 +422,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
           child: Row(
             children: [
               Expanded(
@@ -438,6 +433,19 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     _page = 0;
                   }),
                   decoration: InputDecoration(
+                    // Rounded to match the cards/buttons around it.
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      borderSide: const BorderSide(color: DukenyiColors.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      borderSide:
+                          const BorderSide(color: DukenyiColors.primary),
+                    ),
                     hintText: 'Search products or sale reference',
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: query.isEmpty
@@ -474,13 +482,14 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             ],
           ),
         ),
+        // Headline KPI card: primary brown like the Summary hero, so the
+        // page's key number stands apart from the cream transaction cards.
         Container(
-          margin: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          margin: const EdgeInsets.fromLTRB(20, 10, 20, 16),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
           decoration: BoxDecoration(
-            color: DukenyiColors.surface,
-            border: Border.all(color: DukenyiColors.border),
-            borderRadius: BorderRadius.circular(14),
+            color: DukenyiColors.primary,
+            borderRadius: BorderRadius.circular(16),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -490,37 +499,46 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                   Expanded(
                     child: Text(
                       'Net sales · $periodTitle',
-                      style: Theme.of(context).textTheme.labelMedium,
+                      style: Theme.of(context)
+                          .textTheme
+                          .labelMedium
+                          ?.copyWith(color: Colors.white70),
                     ),
                   ),
                   Text(
                     '${entries.length} ${entries.length == 1 ? 'transaction' : 'transactions'}',
-                    style: Theme.of(context).textTheme.bodySmall,
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: Colors.white70),
                   ),
                 ],
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 6),
               Text(
                 money(total),
                 style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                      color: DukenyiColors.primary,
-                      fontSize: 24,
+                      color: Colors.white,
+                      fontSize: 26,
                     ),
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 4),
               Text(
                 '${completed.length} ${completed.length == 1 ? 'sale' : 'sales'} · ${returns.length} ${returns.length == 1 ? 'return' : 'returns'} · ${voided.length} ${voided.length == 1 ? 'void' : 'voids'}',
-                style: Theme.of(context).textTheme.bodySmall,
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(color: Colors.white70),
               ),
             ],
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 20),
           child: Text('Transaction history',
               style: Theme.of(context).textTheme.titleLarge),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         if (entries.isEmpty)
           _SalesEmptyState(
             filtered: term.isNotEmpty ||
@@ -538,11 +556,16 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             }),
           )
         else
-          for (final entry in visibleEntries)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: _entryCard(entry, salesById),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: _SalesTable(
+              entries: visibleEntries,
+              startNumber: pageStart + 1,
+              salesById: salesById,
+              onViewSale: showDetails,
+              onViewReturn: showReturnDetails,
             ),
+          ),
         if (entries.length > _pageSize)
           _SalesPagination(
             start: pageStart + 1,
@@ -566,137 +589,6 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
             },
           ),
       ],
-    );
-  }
-
-  Widget _entryCard(_SalesEntry entry, Map<String, Sale> salesById) {
-    final sale = entry.sale;
-    if (sale == null) {
-      final saleReturn = entry.saleReturn!;
-      return _returnCard(
-        saleReturn,
-        salesById[saleReturn.saleId],
-      );
-    }
-    final count = sale.items.fold<int>(0, (sum, item) => sum + item.quantity);
-    return InkWell(
-      onTap: () => showDetails(sale),
-      borderRadius: BorderRadius.circular(16),
-      child: ShopCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${fullDate(sale.createdAt.toLocal())} · ${timeLabel(sale.createdAt.toLocal())}',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        'Sale ${sale.reference} · $count ${count == 1 ? 'item' : 'items'}',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: DukenyiColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                BadgeLabel(
-                  sale.voided ? 'Voided' : sale.paymentMethod.label,
-                  color:
-                      sale.voided ? DukenyiColors.error : DukenyiColors.primary,
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                Expanded(
-                    child: Text(money(sale.total),
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 18,
-                        ))),
-                const SizedBox(width: 4),
-                const Icon(
-                  Icons.chevron_right,
-                  size: 20,
-                  color: DukenyiColors.textSecondary,
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _returnCard(SaleReturn saleReturn, Sale? sale) {
-    final count =
-        saleReturn.items.fold<int>(0, (sum, item) => sum + item.quantity);
-    return InkWell(
-      onTap: () => showReturnDetails(saleReturn, sale),
-      borderRadius: BorderRadius.circular(16),
-      child: ShopCard(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    fullDate(saleReturn.createdAt.toLocal()),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ),
-                BadgeLabel(
-                  'Return · ${saleReturn.refundMethod.label}',
-                  color: DukenyiColors.error,
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'For sale ${sale?.reference ?? saleReturn.saleId}',
-              style: const TextStyle(
-                fontSize: 11,
-                color: DukenyiColors.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '$count ${count == 1 ? 'item' : 'items'} · ${saleReturn.reason}',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: DukenyiColors.textSecondary),
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Refund −${money(saleReturn.refundTotal)}',
-                    style: const TextStyle(
-                      color: DukenyiColors.error,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 18,
-                    ),
-                  ),
-                ),
-                const Icon(Icons.chevron_right,
-                    color: DukenyiColors.textSecondary),
-              ],
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -1044,6 +936,272 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   }
 }
 
+/// Transaction history as a table, in the same visual language as the
+/// stock table: heading row, two-line cells, pill status, and a View
+/// action that opens the itemized details for that transaction.
+class _SalesTable extends StatelessWidget {
+  final List<_SalesEntry> entries;
+  final int startNumber;
+  final Map<String, Sale> salesById;
+  final ValueChanged<Sale> onViewSale;
+  final void Function(SaleReturn, Sale?) onViewReturn;
+
+  const _SalesTable({
+    required this.entries,
+    required this.startNumber,
+    required this.salesById,
+    required this.onViewSale,
+    required this.onViewReturn,
+  });
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.only(top: 4, bottom: 12),
+        child: DataTable(
+          headingRowHeight: 36,
+          dataRowMinHeight: 50,
+          dataRowMaxHeight: 68,
+          horizontalMargin: 8,
+          columnSpacing: 12,
+          columns: const [
+            DataColumn(
+              label: SizedBox(
+                width: 48,
+                child: Center(child: Text('#')),
+              ),
+            ),
+            DataColumn(label: Text('DATE')),
+            DataColumn(label: Text('TRANSACTION')),
+            DataColumn(label: Text('PAYMENT')),
+            DataColumn(label: Text('TOTAL')),
+            DataColumn(label: Text('ACTIONS')),
+          ],
+          rows: [
+            for (var index = 0; index < entries.length; index++)
+              _entryRow(context, entries[index], index),
+          ],
+        ),
+      );
+
+  Widget _pill(String label, Color color) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: .12),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: color,
+            fontWeight: FontWeight.w600,
+            fontSize: 11,
+          ),
+        ),
+      );
+
+  Widget _viewButton(String tooltip, VoidCallback onPressed) => SizedBox(
+        width: 118,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Expanded(
+              child: Tooltip(
+                message: tooltip,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    minimumSize: const Size(0, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: onPressed,
+                  icon: const Icon(Icons.visibility_outlined, size: 16),
+                  label: const Text('View'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+
+  DataRow _entryRow(BuildContext context, _SalesEntry entry, int index) {
+    final sale = entry.sale;
+    if (sale == null) {
+      final saleReturn = entry.saleReturn!;
+      final reason = saleReturn.reason.trim();
+      return DataRow(cells: [
+        DataCell(
+          SizedBox(
+            width: 48,
+            child: Center(
+              child: Text(
+                '${startNumber + index}',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.labelMedium,
+              ),
+            ),
+          ),
+        ),
+        DataCell(
+          SizedBox(
+            width: 112,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  fullDate(saleReturn.createdAt.toLocal()),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  timeLabel(saleReturn.createdAt.toLocal()),
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+        DataCell(
+          SizedBox(
+            width: 172,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Return',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  reason.isEmpty ? 'For sale ${saleReturn.saleId}' : reason,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: DukenyiColors.textSecondary,
+                      ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        DataCell(
+          SizedBox(
+            width: 132,
+            child: _pill(
+              'Return · ${saleReturn.refundMethod.label}',
+              DukenyiColors.error,
+            ),
+          ),
+        ),
+        DataCell(
+          SizedBox(
+            width: 112,
+            child: Text(
+              '−${money(saleReturn.refundTotal)}',
+              style: const TextStyle(
+                color: DukenyiColors.error,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+        DataCell(_viewButton(
+          'View return',
+          () => onViewReturn(saleReturn, salesById[saleReturn.saleId]),
+        )),
+      ]);
+    }
+
+    final count = sale.items.fold<int>(0, (sum, item) => sum + item.quantity);
+    final statusColor =
+        sale.voided ? DukenyiColors.error : DukenyiColors.primary;
+    final status = sale.voided ? 'Voided' : sale.paymentMethod.label;
+    return DataRow(cells: [
+      DataCell(
+        SizedBox(
+          width: 48,
+          child: Center(
+            child: Text(
+              '${startNumber + index}',
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
+          ),
+        ),
+      ),
+      DataCell(
+        SizedBox(
+          width: 112,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                fullDate(sale.createdAt.toLocal()),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                timeLabel(sale.createdAt.toLocal()),
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+            ],
+          ),
+        ),
+      ),
+      DataCell(
+        SizedBox(
+          width: 172,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Sale ${sale.reference}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                '$count ${count == 1 ? 'item' : 'items'}'
+                '${sale.operatorName == null ? '' : ' · ${sale.operatorName}'}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: DukenyiColors.textSecondary,
+                    ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      DataCell(
+        SizedBox(width: 132, child: _pill(status, statusColor)),
+      ),
+      DataCell(
+        SizedBox(
+          width: 112,
+          child: Text(
+            money(sale.total),
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+      ),
+      DataCell(_viewButton(
+        'View sale ${sale.reference}',
+        () => onViewSale(sale),
+      )),
+    ]);
+  }
+}
+
 class _SalesPagination extends StatelessWidget {
   final int start;
   final int end;
@@ -1065,7 +1223,7 @@ class _SalesPagination extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
         child: Row(
           children: [
             Expanded(child: Text('$start–$end of $total transactions')),

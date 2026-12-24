@@ -13,13 +13,14 @@ enum _OwnerTab { signIn, signUp }
 /// - Owners sign in, or create an account (server-side allowlisted during
 ///   development; see `POST /auth/register-owner` in `src/index.ts`).
 /// - Attendants only sign in -- their accounts are created by an owner
-///   (Account > Shop tools > Attendant accounts), never self sign-up.
+///   (Menu > Shop tools > Attendant accounts), never self sign-up.
 /// On success the resolved [NeonSession] (with its role) is handed to
 /// [onAuthenticated], which routes to the owner or attendant UI.
 class AuthScreen extends StatefulWidget {
   final NeonApi api;
   final ValueChanged<NeonSession> onAuthenticated;
-  const AuthScreen({super.key, required this.api, required this.onAuthenticated});
+  const AuthScreen(
+      {super.key, required this.api, required this.onAuthenticated});
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -37,7 +38,8 @@ class _AuthScreenState extends State<AuthScreen> {
   bool _obscure = true;
   String? _error;
 
-  bool get _isSignUp => identity == _Identity.owner && ownerTab == _OwnerTab.signUp;
+  bool get _isSignUp =>
+      identity == _Identity.owner && ownerTab == _OwnerTab.signUp;
 
   @override
   void dispose() {
@@ -191,8 +193,7 @@ class _AuthScreenState extends State<AuthScreen> {
                       ButtonSegment(
                           value: _Identity.owner, label: Text('Owner')),
                       ButtonSegment(
-                          value: _Identity.attendant,
-                          label: Text('Attendant')),
+                          value: _Identity.attendant, label: Text('Attendant')),
                     ],
                     selected: {identity},
                     onSelectionChanged: (selection) => setState(() {
@@ -233,8 +234,9 @@ class _AuthScreenState extends State<AuthScreen> {
                   _field(_password,
                       label: 'Password',
                       password: true,
-                      inputAction:
-                          _isSignUp ? TextInputAction.next : TextInputAction.done,
+                      inputAction: _isSignUp
+                          ? TextInputAction.next
+                          : TextInputAction.done,
                       onSubmitted: _busy ? null : _submit),
                   if (_isSignUp) ...[
                     const SizedBox(height: 12),
@@ -274,7 +276,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         : identity == _Identity.attendant
                             ? 'Attendant accounts are created by your '
                                 'shop owner. Use the login they gave you.'
-                            : 'Shop owners can open Account > Shop tools '
+                            : 'Shop owners can open Menu > Shop tools '
                                 'to create attendant accounts.',
                     textAlign: TextAlign.center,
                     style: textTheme.bodySmall,

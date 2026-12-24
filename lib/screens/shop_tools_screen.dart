@@ -1,0 +1,112 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../neon/neon_api.dart';
+import '../repositories/shop_store.dart';
+import '../sync/shop_sync_service.dart';
+import '../widgets/common.dart';
+import 'attendant_accounts_screen.dart';
+import 'daily_tools_screen.dart';
+
+/// Owner shop-management hub, opened from the top-bar menu (not buried in
+/// the account page). Lists the shop tools; each opens its own page in
+/// [daily_tools_screen.dart]. "Check for updates" deliberately lives on
+/// the account page instead — it is an app action, not a shop tool.
+class ShopToolsScreen extends StatelessWidget {
+  final ShopStore store;
+  final NeonApi? neonApi;
+  final ShopSyncService? syncService;
+  final String? shopId;
+  final bool demoData;
+  final bool showAttendantTools;
+
+  const ShopToolsScreen({
+    super.key,
+    required this.store,
+    this.neonApi,
+    this.syncService,
+    this.shopId,
+    this.demoData = false,
+    this.showAttendantTools = false,
+  });
+
+  void _push(BuildContext context, Widget page) {
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+  }
+
+  // Material(transparency) so ListTile ink paints above ShopCard's
+  // decorated background instead of being hidden under it.
+  Widget _toolTile(
+    IconData icon,
+    String title,
+    String subtitle,
+    VoidCallback onTap,
+  ) =>
+      ShopCard(
+        child: Material(
+          type: MaterialType.transparency,
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(icon),
+            title: Text(title),
+            subtitle: Text(subtitle),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: onTap,
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Shop tools')),
+        body: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            if (showAttendantTools && neonApi != null)
+              _toolTile(
+                Icons.person_add_outlined,
+                'Attendant accounts',
+                'Create and manage attendant logins',
+                () => _push(context, AttendantAccountsScreen(api: neonApi!)),
+              ),
+            _toolTile(
+              Icons.inventory_2_outlined,
+              'Restock checklist',
+              'Plan and record delivered stock',
+              () => _push(context, RestockChecklistScreen(store: store)),
+            ),
+            _toolTile(
+              Icons.fact_check_outlined,
+              'Stock count',
+              'Count items and review differences',
+              () => _push(context, StockCountScreen(store: store)),
+            ),
+            _toolTile(
+              Icons.calculate_outlined,
+              'Daily closing',
+              'Compare cash and M-Pesa collections',
+              () => _push(context, DailyClosingScreen(store: store)),
+            ),
+            _toolTile(
+              Icons.bar_chart,
+              'Product performance',
+              'See the most and least sold items',
+              () => _push(context, ProductPerformanceScreen(store: store)),
+            ),
+            _toolTile(
+              Icons.save_alt,
+              'Backup and restore',
+              'Save or recover shop records',
+              () => _push(
+                context,
+                BackupScreen(
+                  store: store,
+                  syncService: syncService,
+                  shopId: shopId,
+                  demoData: demoData,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+}

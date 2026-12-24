@@ -101,7 +101,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) => Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
             child: Row(
               children: [
                 Container(
@@ -136,7 +136,7 @@ class _ChatScreenState extends State<ChatScreen> {
             height: 44,
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Row(
                 children: [
                   for (final suggestion in _suggestions)
@@ -154,7 +154,7 @@ class _ChatScreenState extends State<ChatScreen> {
           Expanded(
             child: ListView.builder(
               controller: _scrollController,
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(20),
               itemCount: _messages.length + (_typing ? 1 : 0),
               itemBuilder: (context, index) => index >= _messages.length
                   ? _typingBubble()
@@ -169,7 +169,7 @@ class _ChatScreenState extends State<ChatScreen> {
             child: SafeArea(
               top: false,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 10),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [

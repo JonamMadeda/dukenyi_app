@@ -1,7 +1,7 @@
 name: dukenyi
 description: Offline in-memory shop management prototype.
 publish_to: none
-version: 2.3.7+12
+version: 2.3.8+13
 environment:
   sdk: '>=3.4.0 <4.0.0'
 dependencies:

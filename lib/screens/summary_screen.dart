@@ -125,7 +125,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
     };
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
       children: [
         Text('Overview', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 4),
@@ -136,7 +136,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
             width: double.infinity,
             child: FilledButton.icon(
                 onPressed: widget.onViewPos,
-                icon: const Icon(Icons.point_of_sale),
+                iconAlignment: IconAlignment.start,
+                icon: const Icon(Icons.point_of_sale, size: 22),
                 label: const Text('Open POS')),
           ),
           const SizedBox(height: 8),
@@ -162,7 +163,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 28),
         DropdownButtonFormField<SummaryPeriod>(
           initialValue: period,
           isExpanded: true,
@@ -183,8 +184,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
         ),
         const SizedBox(height: 16),
         Container(
-          padding: const EdgeInsets.all(20),
-          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.all(24),
+          margin: const EdgeInsets.only(bottom: 16),
           decoration: BoxDecoration(
               color: DukenyiColors.primary,
               borderRadius: BorderRadius.circular(16)),
@@ -360,7 +361,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 28),
         Row(children: [
           Expanded(
               child: Text('Needs restocking',
@@ -381,7 +382,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
             BadgeLabel('${p.quantity} left', color: DukenyiColors.accent),
           ])),
         if (topSellers.isNotEmpty) ...[
-          const SizedBox(height: 20),
+          const SizedBox(height: 28),
           Text('Top sellers', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           for (final t in topSellers.take(5))
@@ -398,7 +399,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       fontFeatures: [FontFeature.tabularFigures()])),
             ])),
         ],
-        const SizedBox(height: 20),
+        const SizedBox(height: 28),
         Row(children: [
           Expanded(
               child: Text('Recent sales',

@@ -1,6 +1,10 @@
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../data/product_csv_import.dart';
 import '../models/product.dart';
 import '../models/userrole.dart';
 import '../repositories/shop_store.dart';
@@ -94,23 +98,34 @@ class _StockScreenState extends State<StockScreen> {
                 controller: name,
                 decoration: const InputDecoration(labelText: 'Product name'),
               ),
-              for (final field in [
-                (sku, 'SKU (optional)'),
-                (barcode, 'Barcode (optional)'),
-                (category, 'Category (optional)'),
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: TextField(
-                    controller: field.$1,
-                    textCapitalization: TextCapitalization.words,
-                    maxLength: 64,
-                    decoration: InputDecoration(
-                      labelText: field.$2,
-                      counterText: '',
-                    ),
-                  ),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 4),
+                title: Text(
+                  'Optional details',
+                  style: Theme.of(context).textTheme.titleSmall,
                 ),
+                subtitle: const Text('SKU, barcode and category'),
+                children: [
+                  for (final field in [
+                    (sku, 'SKU'),
+                    (barcode, 'Barcode'),
+                    (category, 'Category'),
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: TextField(
+                        controller: field.$1,
+                        textCapitalization: TextCapitalization.words,
+                        maxLength: 64,
+                        decoration: InputDecoration(
+                          labelText: field.$2,
+                          counterText: '',
+                        ),
+                      ),
+                    ),
+                ],
+              ),
               if (product == null)
                 Padding(
                   padding: const EdgeInsets.only(top: 10),
@@ -218,6 +233,177 @@ class _StockScreenState extends State<StockScreen> {
     threshold.dispose();
     target.dispose();
     if (saved && mounted) await persistChanges(context, widget.store);
+  }
+
+  /// Bulk-imports products from a CSV file with the same columns as the
+  /// exported products.csv: preview with per-row validation first, then
+  /// one batched save so sync pushes the journal events together. In
+  /// update mode existing products' quantities are preserved (use the
+  /// restock/adjust flows to change stock levels).
+  Future<void> _importProducts() async {
+    final file = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: const ['csv'],
+    );
+    if (file == null || !mounted) return;
+    final bytes = await file.readAsBytes();
+    if (!mounted) return;
+    final String text;
+    try {
+      text = utf8.decode(bytes);
+    } catch (_) {
+      showMessage(context, 'That file is not a readable CSV (UTF-8).');
+      return;
+    }
+    final parsed = parseProductsCsv(text);
+    if (!mounted) return;
+    if (parsed.headerErrors.isNotEmpty || parsed.rows.isEmpty) {
+      final message = parsed.headerErrors.isNotEmpty
+          ? parsed.headerErrors.join('\n')
+          : 'No product rows found in that file.';
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Import products'),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    final existing = widget.store.products;
+    var mode = ProductImportMode.addNew;
+    final decisions = await showDialog<List<ProductImportDecision>>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final plan = planProductImport(
+            rows: parsed.rows,
+            existing: existing,
+            mode: mode,
+            newId: widget.store.newId,
+          );
+          return AlertDialog(
+            title: const Text('Import products'),
+            content: SizedBox(
+              width: 560,
+              height: 440,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('${parsed.rows.length} row(s) in file. '
+                      '${plan.addCount} to add · ${plan.updateCount} to '
+                      'update · ${plan.invalidRows.length} with problems.'),
+                  const SizedBox(height: 12),
+                  SegmentedButton<ProductImportMode>(
+                    segments: const [
+                      ButtonSegment(
+                          value: ProductImportMode.addNew,
+                          label: Text('Add new')),
+                      ButtonSegment(
+                          value: ProductImportMode.updateExisting,
+                          label: Text('Update existing')),
+                    ],
+                    selected: {mode},
+                    onSelectionChanged: (selected) =>
+                        setDialogState(() => mode = selected.first),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    mode == ProductImportMode.addNew
+                        ? 'Rows that already exist (same product ID, SKU '
+                            'or barcode) are reported as problems and '
+                            'skipped.'
+                        : 'Matched by product ID, SKU or barcode; '
+                            'unmatched rows are added. Existing stock '
+                            'quantities are not changed.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: ListView(
+                      children: [
+                        for (final decision in plan.valid)
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(
+                              decision.isUpdate
+                                  ? Icons.sync_outlined
+                                  : Icons.check_circle_outline,
+                              color: decision.isUpdate
+                                  ? DukenyiColors.accent
+                                  : DukenyiColors.success,
+                            ),
+                            title: Text(decision.product.name),
+                            subtitle: Text(
+                              '${decision.isUpdate ? 'Update' : 'Add'} · '
+                              '${money(decision.product.sellingPrice)} · '
+                              '${decision.product.quantity} in stock'
+                              '${decision.product.sku == null ? '' : ' · SKU ${decision.product.sku}'}',
+                            ),
+                          ),
+                        for (final invalid in plan.invalidRows)
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            leading: const Icon(Icons.error_outline,
+                                color: DukenyiColors.error),
+                            title: Text(invalid.row.name.isEmpty
+                                ? 'Row ${invalid.row.line} (no name)'
+                                : invalid.row.name),
+                            subtitle: Text(invalid.errors.join(' ')),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: plan.valid.isEmpty
+                    ? null
+                    : () => Navigator.pop(dialogContext, plan.valid),
+                child: Text('Import ${plan.valid.length} product(s)'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (decisions == null || decisions.isEmpty || !mounted) return;
+
+    var saved = 0;
+    var failures = 0;
+    for (final decision in decisions) {
+      try {
+        widget.store.saveProduct(decision.product);
+        saved++;
+      } catch (_) {
+        failures++;
+      }
+    }
+    final persisted = await persistChanges(context, widget.store);
+    if (!mounted) return;
+    if (persisted) {
+      showMessage(
+        context,
+        failures == 0
+            ? 'Imported $saved product(s).'
+            : 'Imported $saved product(s); $failures could not be saved.',
+      );
+    }
   }
 
   Future<void> restock(Product product) async {
@@ -386,7 +572,7 @@ class _StockScreenState extends State<StockScreen> {
       // as the last item at the bottom.
       body: ListView(
         controller: _scrollController,
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
         children: [
           Row(
             children: [
@@ -401,12 +587,6 @@ class _StockScreenState extends State<StockScreen> {
                           .headlineSmall
                           ?.copyWith(fontWeight: FontWeight.w700),
                     ),
-                    Text(
-                      'Inventory levels and replenishment',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: DukenyiColors.textSecondary,
-                          ),
-                    ),
                   ],
                 ),
               ),
@@ -415,22 +595,31 @@ class _StockScreenState extends State<StockScreen> {
                 onSelected: (action) {
                   if (action == 'receipts') showRestockHistory();
                   if (action == 'movements') _openStockMovements();
+                  if (action == 'import') _importProducts();
                 },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
                     value: 'receipts',
                     child: _StockMenuItem(
                       icon: Icons.history,
                       title: 'Restock history',
                     ),
                   ),
-                  PopupMenuItem(
+                  const PopupMenuItem(
                     value: 'movements',
                     child: _StockMenuItem(
                       icon: Icons.swap_vert,
                       title: 'Stock movements',
                     ),
                   ),
+                  if (widget.role == UserRole.owner)
+                    const PopupMenuItem(
+                      value: 'import',
+                      child: _StockMenuItem(
+                        icon: Icons.upload_file_outlined,
+                        title: 'Import products',
+                      ),
+                    ),
                 ],
                 child: const Padding(
                   padding: EdgeInsets.all(10),
@@ -439,7 +628,7 @@ class _StockScreenState extends State<StockScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 16),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -459,14 +648,20 @@ class _StockScreenState extends State<StockScreen> {
                     const Text('Orders'),
                     if (incomingOrders > 0) ...[
                       const SizedBox(width: 6),
-                      BadgeLabel('$incomingOrders'),
+                      Text(
+                        '$incomingOrders',
+                        style: const TextStyle(
+                          color: DukenyiColors.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ],
                   ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 20),
           Row(
             children: [
               Expanded(
@@ -536,7 +731,7 @@ class _StockScreenState extends State<StockScreen> {
                 ],
               ),
             ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
           Row(
             children: [
               Expanded(
@@ -547,7 +742,24 @@ class _StockScreenState extends State<StockScreen> {
                     _page = 0;
                   }),
                   decoration: InputDecoration(
+                    // Rounded to match the cards/buttons around it.
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      borderSide: const BorderSide(color: DukenyiColors.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      borderSide:
+                          const BorderSide(color: DukenyiColors.primary),
+                    ),
                     hintText: 'Search inventory',
+                    // Denser field so its height matches the Sort button.
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: query.isEmpty
                         ? null
@@ -587,10 +799,10 @@ class _StockScreenState extends State<StockScreen> {
                 ],
                 child: Container(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
                   decoration: BoxDecoration(
                     border: Border.all(color: DukenyiColors.border),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(16),
                   ),
                   child: const Row(
                     mainAxisSize: MainAxisSize.min,
@@ -604,7 +816,7 @@ class _StockScreenState extends State<StockScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 16),
           Row(
             children: [
               Expanded(

@@ -13,106 +13,15 @@ import '../neon/neon_api.dart';
 import '../repositories/persistent_shop_store.dart';
 import '../repositories/shop_store.dart';
 import '../sync/shop_sync_service.dart';
-import '../updater/update_dialog.dart';
-import '../updater/updater_config.dart';
 import '../widgets/common.dart';
-import 'attendant_accounts_screen.dart';
 
 String _day(DateTime d) => '${d.day}/${d.month}/${d.year}';
 String _signed(int value) => value > 0 ? '+$value' : '$value';
 DateTime _date(DateTime d) => DateTime(d.year, d.month, d.day);
 
-class DailyToolsScreen extends StatelessWidget {
-  final ShopStore store;
-  final NeonApi? neonApi;
-  final ShopSyncService? syncService;
-  final String? shopId;
-  final bool demoData;
-  final bool showAttendantTools;
-  const DailyToolsScreen(
-      {super.key,
-      required this.store,
-      this.neonApi,
-      this.syncService,
-      this.shopId,
-      this.demoData = false,
-      this.showAttendantTools = false});
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Shop tools')),
-        body: ListView(padding: const EdgeInsets.all(16), children: [
-          if (showAttendantTools && neonApi != null)
-            ShopCard(
-                child: ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.person_add_outlined),
-              title: const Text('Attendant accounts'),
-              subtitle: const Text('Create and manage attendant logins'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                  builder: (_) => AttendantAccountsScreen(api: neonApi!))),
-            )),
-          if (UpdaterConfig.isConfigured)
-            ShopCard(
-                child: ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.system_update_outlined),
-              title: const Text('Check for updates'),
-              subtitle: const Text('Get the latest version from GitHub'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => checkForUpdatesManually(context),
-            )),
-          for (final item in [
-            (
-              Icons.inventory_2_outlined,
-              'Restock checklist',
-              'Plan and record delivered stock',
-              RestockChecklistScreen(store: store)
-            ),
-            (
-              Icons.fact_check_outlined,
-              'Stock count',
-              'Count items and review differences',
-              StockCountScreen(store: store)
-            ),
-            (
-              Icons.calculate_outlined,
-              'Daily closing',
-              'Compare cash and M-Pesa collections',
-              DailyClosingScreen(store: store)
-            ),
-            (
-              Icons.bar_chart,
-              'Product performance',
-              'See the most and least sold items',
-              ProductPerformanceScreen(store: store)
-            ),
-            (
-              Icons.save_alt,
-              'Backup and restore',
-              'Save or recover shop records',
-              BackupScreen(
-                store: store,
-                syncService: syncService,
-                shopId: shopId,
-                demoData: demoData,
-              )
-            ),
-          ])
-            ShopCard(
-                child: ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(item.$1),
-              title: Text(item.$2),
-              subtitle: Text(item.$3),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.of(context)
-                  .push(MaterialPageRoute<void>(builder: (_) => item.$4)),
-            )),
-        ]),
-      );
-}
+// The shop-tools hub page itself lives in shop_tools_screen.dart
+// (ShopToolsScreen, opened from the top-bar menu); this file holds the
+// individual tool pages it links to.
 
 class RestockChecklistScreen extends StatefulWidget {
   final ShopStore store;

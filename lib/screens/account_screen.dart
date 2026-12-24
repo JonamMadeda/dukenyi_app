@@ -9,7 +9,6 @@ import '../theme/dukenyicolors.dart';
 import '../updater/update_dialog.dart';
 import '../updater/updater_config.dart';
 import '../widgets/common.dart';
-import 'daily_tools_screen.dart';
 
 String _roleLabel(UserRole role) => switch (role) {
       UserRole.owner => 'Shop owner',
@@ -17,10 +16,11 @@ String _roleLabel(UserRole role) => switch (role) {
       UserRole.admin => 'Administrator',
     };
 
-/// User account page, opened from the account icon in the top bar.
+/// User account page, opened from the top-bar menu.
 /// Shows who is signed in and the app version, and groups the
 /// account-level actions that used to sit on the dashboard/top bar:
-/// Shop tools (owners), Check for updates, and Sign out.
+/// Check for updates and Sign out. (Shop tools moved to their own page,
+/// also reached from the top-bar menu.)
 class AccountScreen extends StatelessWidget {
   final NeonSession? session;
   final UserRole role;
@@ -64,24 +64,32 @@ class AccountScreen extends StatelessWidget {
     if (confirmed == true) onSignOut?.call();
   }
 
+  // Material(transparency) so ListTile ink paints above ShopCard's
+  // decorated background instead of being hidden under it.
   Widget _infoTile(IconData icon, String title, String value) => ShopCard(
-          child: ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(icon),
-        title: Text(title),
-        subtitle: Text(value, maxLines: 1, overflow: TextOverflow.ellipsis),
+          child: Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: Text(value, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
       ));
 
   Widget _actionTile(
           IconData icon, String title, String subtitle, VoidCallback onTap) =>
       ShopCard(
-          child: ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(icon),
-        title: Text(title),
-        subtitle: Text(subtitle),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: onTap,
+          child: Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: Text(subtitle),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: onTap,
+        ),
       ));
 
   @override
@@ -97,12 +105,10 @@ class AccountScreen extends StatelessWidget {
             : _roleLabel(role);
     final initial = title.isEmpty ? '?' : title.characters.first.toUpperCase();
     final shopId = session?.shopId;
-    final showShopTools = store != null && role == UserRole.owner;
-
     return Scaffold(
       appBar: AppBar(title: const Text('Account')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(20),
         children: [
           ShopCard(
             child: Row(children: [
@@ -180,25 +186,6 @@ class AccountScreen extends StatelessWidget {
               'Get the latest version from GitHub',
               () => checkForUpdatesManually(context),
             ),
-          if (showShopTools) ...[
-            const SizedBox(height: 8),
-            Text('Shop', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            _actionTile(
-              Icons.handyman_outlined,
-              'Shop tools',
-              'Attendant accounts, stock count, closing & backup',
-              () => Navigator.of(context).push(MaterialPageRoute<void>(
-                  builder: (_) => DailyToolsScreen(
-                        store: store!,
-                        neonApi: neonApi,
-                        syncService: syncService,
-                        shopId: session?.shopId,
-                        demoData: demoData,
-                        showAttendantTools: showAttendantTools,
-                      ))),
-            ),
-          ],
           if (onSignOut != null) ...[
             const SizedBox(height: 16),
             OutlinedButton.icon(

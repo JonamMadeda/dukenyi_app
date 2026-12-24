@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../background/background_service.dart';
 import '../data/backup_status_store.dart';
 import '../data/canonical_json.dart';
 import '../data/ids.dart';
@@ -98,8 +99,25 @@ class ShopSyncService extends ChangeNotifier {
     bool forceSnapshot = false,
     bool manualSnapshot = false,
   }) =>
-      _running ??= _run(forceSnapshot, manualSnapshot)
+      _running ??= _runInBackground(forceSnapshot, manualSnapshot)
           .whenComplete(() => _running = null);
+
+  /// Runs [syncNow]'s work under a foreground service when it takes more
+  /// than a few seconds, so a long sync (e.g. a multi-megabyte snapshot
+  /// download) is not frozen when the screen turns off. Short syncs
+  /// finish before the delay and never show a notification.
+  Future<ShopSyncStatus> _runInBackground(
+      bool forceSnapshot, bool manualSnapshot) async {
+    final starter = Timer(const Duration(seconds: 3), () {
+      unawaited(BackgroundService.start('Syncing shop data…'));
+    });
+    try {
+      return await _run(forceSnapshot, manualSnapshot);
+    } finally {
+      starter.cancel();
+      await BackgroundService.stop();
+    }
+  }
 
   Future<ShopSyncStatus> _run(bool forceSnapshot, bool manualSnapshot) async {
     _set(ShopSyncStatus(
