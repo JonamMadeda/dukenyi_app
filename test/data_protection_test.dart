@@ -514,6 +514,21 @@ void main() {
       expect(reasons, contains('test-backup'));
       await reopened.close();
       reopened.dispose();
+
+      final reopenedAgain = await PersistentShopStore.openDatabase(
+        await databaseFactoryIo.openDatabase(mainPath),
+        backupDatabase: await databaseFactoryIo.openDatabase(backupPath),
+      );
+      final afterReopenReasons = [
+        for (final b in await reopenedAgain.listLocalBackups()) b.reason,
+      ];
+      expect(
+        afterReopenReasons.where((r) => r == 'pre-upgrade'),
+        isEmpty,
+        reason: 'v4 database should not create pre-upgrade backups on open',
+      );
+      await reopenedAgain.close();
+      reopenedAgain.dispose();
     } finally {
       await directory.delete(recursive: true);
     }

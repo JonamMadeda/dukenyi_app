@@ -12,6 +12,8 @@ import '../models/userrole.dart';
 typedef JsonMap = Map<String, Object?>;
 
 class ShopSnapshot {
+  static const int currentVersion = 4;
+
   final List<Product> products;
   final List<Sale> sales;
   final List<SaleReturn> saleReturns;
@@ -35,7 +37,7 @@ class ShopSnapshot {
   });
 
   JsonMap toJson() => {
-        'version': 4,
+        'version': currentVersion,
         'products': [
           for (final p in products)
             {

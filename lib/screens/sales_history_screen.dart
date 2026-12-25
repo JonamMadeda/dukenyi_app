@@ -25,13 +25,15 @@ class SalesHistoryScreen extends StatefulWidget {
   final String? operatorId;
   final String? operatorName;
   final VoidCallback? onOpenPos;
+  final Future<void> Function()? onRefresh;
   const SalesHistoryScreen(
       {super.key,
       required this.store,
       this.role = UserRole.owner,
       this.operatorId,
       this.operatorName,
-      this.onOpenPos});
+      this.onOpenPos,
+      this.onRefresh});
 
   @override
   State<SalesHistoryScreen> createState() => _SalesHistoryScreenState();
@@ -304,8 +306,10 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     // The whole page is one scroll surface (like Stock): header, period
     // controls, search, summary and the (max 15-item) transaction list
     // scroll together, with pagination as the last item at the bottom.
-    return ListView(
+    final list = ListView(
       controller: _scrollController,
+      physics:
+          widget.onRefresh == null ? null : const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.only(bottom: 16),
       children: [
         Padding(
@@ -590,6 +594,9 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           ),
       ],
     );
+    return widget.onRefresh == null
+        ? list
+        : RefreshIndicator(onRefresh: widget.onRefresh!, child: list);
   }
 
   Future<void> showReturnDetails(SaleReturn saleReturn, Sale? sale) async {

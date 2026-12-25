@@ -14,6 +14,7 @@ class SummaryScreen extends StatefulWidget {
   final VoidCallback? onViewSales;
   final VoidCallback? onViewPos;
   final VoidCallback? onViewStock;
+  final Future<void> Function()? onRefresh;
   const SummaryScreen({
     super.key,
     required this.store,
@@ -21,6 +22,7 @@ class SummaryScreen extends StatefulWidget {
     this.onViewSales,
     this.onViewPos,
     this.onViewStock,
+    this.onRefresh,
   });
   @override
   State<SummaryScreen> createState() => _SummaryScreenState();
@@ -48,7 +50,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
       return AttendantDashboard(
           store: widget.store,
           onViewPos: widget.onViewPos,
-          onViewStock: widget.onViewStock);
+          onViewStock: widget.onViewStock,
+          onRefresh: widget.onRefresh);
     }
     final summary = widget.store.summarize(period);
     final now = DateTime.now();
@@ -124,7 +127,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
       SummaryPeriod.month => '${months[now.month - 1]} ${now.year}',
     };
 
-    return ListView(
+    final list = ListView(
+      physics:
+          widget.onRefresh == null ? null : const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
       children: [
         Text('Overview', style: Theme.of(context).textTheme.headlineSmall),
@@ -423,6 +428,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
           ])),
       ],
     );
+    return widget.onRefresh == null
+        ? list
+        : RefreshIndicator(onRefresh: widget.onRefresh!, child: list);
   }
 
   Widget heroStat(String label, int amount) => Column(

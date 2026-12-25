@@ -452,6 +452,75 @@ void main() {
       await directory.delete(recursive: true);
     }
   });
+
+  test('sync chunks pending event uploads under server batch limit', () async {
+    SharedPreferences.setMockInitialValues({
+      'sync_generation:shop-test': 1,
+      'sync_event_generation:shop-test': 1,
+      'sync_event_cursor:shop-test': 0,
+    });
+    final store = LocalShopStore.fromData(
+      products: [_product.copyWith(quantity: 1000)],
+      sales: const [],
+      restocks: const [],
+    );
+    for (var i = 0; i < 600; i++) {
+      store.recordSale({'p1': 1}, PaymentMethod.cash, UserRole.owner);
+    }
+    final api = _ChunkCheckingEventsApi();
+    final service = ShopSyncService(
+      api: api,
+      session: const NeonSession(
+        userId: 'user-1',
+        email: 'owner@dukenyi.shop',
+        role: UserRole.owner,
+        shopId: 'shop-test',
+      ),
+      store: store,
+    );
+    addTearDown(() {
+      service.dispose();
+      store.dispose();
+    });
+
+    final status = await service.syncNow();
+    expect(status.isSynced, isTrue);
+    expect(api.batchSizes, [250, 250, 100]);
+    expect(store.pendingEvents(), isEmpty);
+  });
+
+  test('bootstrap preserves sales recorded while downloading cloud snapshot',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = LocalShopStore.fromData(
+      products: [_product.copyWith(quantity: 10)],
+      sales: const [],
+      restocks: const [],
+    );
+    final api = _InFlightSaleApi(onPullSnapshot: () {
+      store.recordSale({'p1': 1}, PaymentMethod.cash, UserRole.owner);
+    });
+    final service = ShopSyncService(
+      api: api,
+      session: const NeonSession(
+        userId: 'user-1',
+        email: 'owner@dukenyi.shop',
+        role: UserRole.owner,
+        shopId: 'shop-test',
+      ),
+      store: store,
+    );
+    addTearDown(() {
+      service.dispose();
+      store.dispose();
+    });
+
+    final status = await service.syncNow();
+    expect(status.isSynced, isTrue);
+    expect(store.sales.length, 1);
+    expect(store.products.single.quantity, 9);
+    expect(api.lastPushedSalesCount, 1);
+  });
 }
 
 class _TestCatalog extends ShopSeedSource {
@@ -557,4 +626,105 @@ class _FakeEventsApi extends NeonApi {
       generation: 1,
     );
   }
+}
+
+class _ChunkCheckingEventsApi extends NeonApi {
+  final List<int> batchSizes = [];
+
+  @override
+  Future<String> fetchToken() async => 'token';
+
+  @override
+  Future<NeonSnapshotPull?> pullSnapshotMeta(
+          String token, String shopId) async =>
+      const NeonSnapshotPull(
+        data: {},
+        versionId: 'v1',
+        hash: 'h1',
+        generation: 1,
+        eventSeq: 0,
+      );
+
+  @override
+  Future<NeonEventPage> pullEvents(String token, String shopId,
+          {required int afterSeq, int limit = 200}) async =>
+      const NeonEventPage(events: [], latestSeq: 0, generation: 1);
+
+  @override
+  Future<NeonEventPushResult> pushEvents(
+      String token, String shopId, List<Map<String, dynamic>> events) async {
+    batchSizes.add(events.length);
+    return NeonEventPushResult(
+      accepted: events.length,
+      duplicates: 0,
+      latestSeq: 0,
+      generation: 1,
+    );
+  }
+}
+
+class _InFlightSaleApi extends NeonApi {
+  _InFlightSaleApi({required this.onPullSnapshot});
+
+  final void Function() onPullSnapshot;
+  int lastPushedSalesCount = 0;
+
+  @override
+  Future<String> fetchToken() async => 'token';
+
+  @override
+  Future<NeonSnapshotPull?> pullSnapshotMeta(
+          String token, String shopId) async =>
+      const NeonSnapshotPull(
+        data: {},
+        versionId: 'v1',
+        hash: 'different-cloud-hash',
+        generation: 1,
+        eventSeq: 0,
+      );
+
+  @override
+  Future<NeonSnapshotPull?> pullSnapshotRecord(String token, String shopId,
+      {String? versionId}) async {
+    onPullSnapshot();
+    final cloud = ShopSnapshot(
+      products: [_product.copyWith(quantity: 10)],
+      sales: const [],
+      restocks: const [],
+    );
+    return NeonSnapshotPull(
+      data: Map<String, dynamic>.from(
+          jsonDecode(jsonEncode(cloud.toJson())) as Map),
+      hash: 'different-cloud-hash',
+      generation: 1,
+      eventSeq: 0,
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> pushSnapshot(
+      String token, String shopId, Map<String, dynamic> data,
+      {String? versionId,
+      String? dataHash,
+      String? deviceId,
+      int? generation,
+      bool replace = false}) async {
+    lastPushedSalesCount = (data['sales'] as List).length;
+    return {'ok': true, 'generation': 1};
+  }
+
+  @override
+  Future<NeonEventPage> pullEvents(String token, String shopId,
+          {required int afterSeq, int limit = 200}) async =>
+      const NeonEventPage(events: [], latestSeq: 0, generation: 1);
+
+  @override
+  Future<NeonEventPushResult> pushEvents(
+      String token, String shopId, List<Map<String, dynamic>> events) async =>
+      NeonEventPushResult(
+        accepted: events.length,
+        duplicates: 0,
+        latestSeq: 0,
+        generation: 1,
+      );
 }

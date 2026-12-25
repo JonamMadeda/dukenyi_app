@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../models/product.dart';
 import '../models/purchase_order.dart';
 import '../repositories/shop_store.dart';
+import '../theme/dukenyicolors.dart';
 import '../widgets/common.dart';
 
 class RestockForm extends StatefulWidget {
@@ -254,7 +255,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                       trailing: order.isOverReceived
                           ? const Text(
                               'Over-received',
-                              style: TextStyle(color: Colors.red),
+                              style: TextStyle(color: DukenyiColors.error),
                             )
                           : order.cancelled
                               ? const Text('Cancelled')

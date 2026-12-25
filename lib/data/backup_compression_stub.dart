@@ -1,14 +1,20 @@
 import 'dart:convert';
 
-/// Web fallback: no dart:io gzip available, store plain JSON payload.
+import 'package:archive/archive.dart';
+
+/// Web: gzip+base64 via pure-Dart `package:archive` so IndexedDB backups stay
+/// compact without `dart:io`.
 Map<String, Object?> compressJsonMap(Map<String, Object?> data) => {
-      'encoding': 'plain',
-      'payload': jsonEncode(data),
+      'encoding': 'gzip',
+      'payload': base64Encode(
+        GZipEncoder().encodeBytes(utf8.encode(jsonEncode(data))),
+      ),
     };
 
 Map<String, Object?> decompressJsonMap(Map<String, Object?> stored) {
-  if (stored['encoding'] == 'gzip') {
-    throw const FormatException('Gzipped backup cannot be read on web.');
-  }
-  return Map<String, Object?>.from(jsonDecode(stored['payload'] as String) as Map);
+  final payload = stored['payload'] as String;
+  final text = stored['encoding'] == 'gzip'
+      ? utf8.decode(GZipDecoder().decodeBytes(base64Decode(payload)))
+      : payload;
+  return Map<String, Object?>.from(jsonDecode(text) as Map);
 }

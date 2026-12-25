@@ -198,24 +198,53 @@ class _RestockChecklistScreenState extends State<RestockChecklistScreen> {
 
 class StockCountScreen extends StatefulWidget {
   final ShopStore store;
-  const StockCountScreen({super.key, required this.store});
+  final ShopSyncService? syncService;
+  const StockCountScreen({super.key, required this.store, this.syncService});
   @override
   State<StockCountScreen> createState() => _StockCountScreenState();
 }
 
 class _StockCountScreenState extends State<StockCountScreen> {
-  late final List<Product> products;
+  late List<Product> products;
   final counts = <String, TextEditingController>{};
   final selected = <String>{};
   bool recorded = false;
   bool busy = false;
+  bool syncing = false;
 
   @override
   void initState() {
     super.initState();
+    _loadProducts();
+  }
+
+  void _loadProducts() {
     products = widget.store.products;
     for (final p in products) {
-      counts[p.id] = TextEditingController(text: '${p.quantity}');
+      counts.putIfAbsent(
+          p.id, () => TextEditingController(text: '${p.quantity}'));
+      if (!selected.contains(p.id)) {
+        counts[p.id]!.text = '${p.quantity}';
+      }
+    }
+  }
+
+  Future<void> _syncBeforeCount() async {
+    final sync = widget.syncService;
+    if (sync == null || syncing || recorded) return;
+    setState(() => syncing = true);
+    try {
+      final status = await sync.syncNow();
+      if (!mounted) return;
+      _loadProducts();
+      showMessage(
+        context,
+        status.isSynced
+            ? 'Stock synced with cloud.'
+            : (status.message ?? 'Could not reach cloud sync.'),
+      );
+    } finally {
+      if (mounted) setState(() => syncing = false);
     }
   }
 
@@ -259,6 +288,29 @@ class _StockCountScreenState extends State<StockCountScreen> {
         body: ListView(padding: const EdgeInsets.all(16), children: [
           const Text(
               'Select the products you physically counted. Saving updates their stock quantities.'),
+          if (widget.syncService != null) ...[
+            const SizedBox(height: 12),
+            ShopCard(
+              child: Row(
+                children: [
+                  const Icon(Icons.sync, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      widget.syncService!.status.lastPushAt == null
+                          ? 'Sync before counting stock so offline sales from other devices are included.'
+                          : 'Last synced ${dateLabel(widget.syncService!.status.lastPushAt!.toLocal())}. Sync before counting if other devices sold offline.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: (syncing || recorded) ? null : _syncBeforeCount,
+                    child: Text(syncing ? 'Syncing…' : 'Sync'),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           if (products.isEmpty)
             const EmptyState('Add products before counting stock.'),
@@ -693,8 +745,82 @@ class _BackupScreenState extends State<BackupScreen> {
     }
   }
 
+  Future<String?> _promptExportPassphrase() async {
+    final controller = TextEditingController();
+    try {
+      return await showDialog<String?>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Protect exported file?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Optional: enter a passphrase to lock this file with AES '
+                'encryption, or leave blank to export an unlocked file.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Passphrase (optional)',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, null),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, controller.text),
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      controller.dispose();
+    }
+  }
+
+  Future<String?> _promptRestorePassphrase() async {
+    final controller = TextEditingController();
+    try {
+      return await showDialog<String?>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Enter backup passphrase'),
+          content: TextField(
+            controller: controller,
+            obscureText: true,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Passphrase'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, null),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, controller.text),
+              child: const Text('Unlock'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      controller.dispose();
+    }
+  }
+
   Future<void> exportAllData() async {
     if (busy) return;
+    final passphrase = await _promptExportPassphrase();
+    if (passphrase == null || !mounted) return;
     setState(() => busy = true);
     try {
       final day = _date(DateTime.now()).toIso8601String().substring(0, 10);
@@ -704,7 +830,11 @@ class _BackupScreenState extends State<BackupScreen> {
         shopId: widget.shopId,
         sourceDatabase: _kind,
       );
-      final bytes = shopDataExportArchive(snapshot, backupBytes: backupBytes);
+      final bytes = shopDataExportArchive(
+        snapshot,
+        backupBytes: backupBytes,
+        passphrase: passphrase,
+      );
       final file = await FilePicker.saveFile(
         fileName: 'dukenyi-$_kind-all-data-$day.zip',
         bytes: bytes,
@@ -760,6 +890,9 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   Future<void> export() async {
+    if (busy) return;
+    final passphrase = await _promptExportPassphrase();
+    if (passphrase == null || !mounted) return;
     setState(() => busy = true);
     try {
       final day = _date(DateTime.now()).toIso8601String().substring(0, 10);
@@ -769,6 +902,7 @@ class _BackupScreenState extends State<BackupScreen> {
             widget.store.exportSnapshot(),
             shopId: widget.shopId,
             sourceDatabase: _kind,
+            passphrase: passphrase,
           ),
           mimeType: 'application/json');
       if (file != null) {
@@ -837,7 +971,17 @@ class _BackupScreenState extends State<BackupScreen> {
       final file = await FilePicker.pickFile(
           type: FileType.custom, allowedExtensions: ['json']);
       if (file == null || !mounted) return;
-      final decoded = ShopBackup.decodeWithInfo(await file.readAsBytes());
+      final rawBytes = await file.readAsBytes();
+      String? passphrase;
+      if (ShopBackup.isEncrypted(rawBytes)) {
+        if (!mounted) return;
+        passphrase = await _promptRestorePassphrase();
+        if (passphrase == null || !mounted) return;
+      }
+      final decoded = ShopBackup.decodeWithInfo(
+        rawBytes,
+        passphrase: passphrase,
+      );
       final snapshot = decoded.snapshot;
       if (!mounted) return;
       final warnings = <String>[

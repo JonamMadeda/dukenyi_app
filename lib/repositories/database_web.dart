@@ -5,3 +5,8 @@ Future<Database> openShopDatabase(String name) =>
 
 Future<void> deleteShopDatabase(String name) =>
     databaseFactoryWeb.deleteDatabase(name);
+
+Future<void> migrateLegacyShopDatabaseIfNeeded(
+  String targetName, {
+  String? expectedShopId,
+}) async {}

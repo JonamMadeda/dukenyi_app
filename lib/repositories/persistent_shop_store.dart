@@ -58,6 +58,8 @@ class PersistentShopStore extends LocalShopStore {
   static const _key = 'state';
   Future<void> _pending = Future<void>.value();
   Future<void> _eventChain = Future<void>.value();
+  Object? _lastEventError;
+  StackTrace? _lastEventStack;
   Future<void>? _closing;
   Timer? _snapshotTimer;
 
@@ -83,9 +85,15 @@ class PersistentShopStore extends LocalShopStore {
   // --- Event journal persistence (in the backup database) ---
 
   Future<void> _enqueueEventOp(Future<void> Function() op) {
-    _eventChain =
-        _eventChain.then((_) => op()).catchError((Object _, StackTrace __) {});
-    return _eventChain;
+    final write = _eventChain.then((_) => op());
+    _eventChain = write.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stack) {
+        _lastEventError = error;
+        _lastEventStack = stack;
+      },
+    );
+    return write;
   }
 
   void _persistEvent(ShopEvent event, bool pending) {
@@ -200,9 +208,16 @@ class PersistentShopStore extends LocalShopStore {
       } catch (_) {}
       await deleteShopDatabase(databaseName);
       final fresh = await openShopDatabase(databaseName);
-      final store = await openDatabase(fresh, backupDatabase: backups);
-      store.restoreSnapshot(recovered);
-      await store.flush();
+      // Seed the fresh database with the recovered snapshot *before*
+      // calling openDatabase so the event journal in `backups` is preserved
+      // and replayed on top of it (rather than wiped by restoreSnapshot).
+      await _records.record(_key).put(fresh, recovered.toJson());
+      final store = await openDatabase(
+        fresh,
+        seedSource: seedSource,
+        backupDatabase: backups,
+      );
+      await store._writeSnapshotNow();
       await store.createLocalBackup(reason: 'recovery');
       return store;
     }
@@ -241,10 +256,12 @@ class PersistentShopStore extends LocalShopStore {
         closings: snapshot.closings,
         counts: snapshot.counts,
       );
-      if (data?['version'] != 3) {
-        // Never rewrite/migrate the only copy in place.
+      final rawVersion = data?['version'];
+      if (rawVersion is! int || rawVersion < ShopSnapshot.currentVersion) {
+        // Never rewrite/migrate the only copy in place. Write the upgraded
+        // snapshot immediately so subsequent opens don't repeat this backup.
         await store.createLocalBackup(reason: 'pre-upgrade');
-        await store.flush();
+        await store._writeSnapshotNow();
       }
       await _loadJournalInto(store);
       store.replayJournalEvents();
@@ -505,8 +522,32 @@ class PersistentShopStore extends LocalShopStore {
   /// written through immediately as before.
   @override
   Future<void> flush() async {
-    if (_backupDatabase != null) {
+    final backups = _backupDatabase;
+    if (backups != null) {
       await _eventChain;
+      if (_lastEventError != null) {
+        // A prior queued journal write failed (e.g. storage full). Retry
+        // persisting pending events and writing the full snapshot so the
+        // caller receives a real failure if the disk is still unwritable.
+        try {
+          await _enqueueEventOp(() async {
+            for (final e in pendingEvents()) {
+              await _events.record(e.eventId).put(backups, {
+                ...e.toJson(),
+                'synced': false,
+              });
+            }
+          });
+          await _writeSnapshotNow();
+          _lastEventError = null;
+          _lastEventStack = null;
+        } catch (_) {
+          if (_lastEventError != null && _lastEventStack != null) {
+            Error.throwWithStackTrace(_lastEventError!, _lastEventStack!);
+          }
+          rethrow;
+        }
+      }
       _scheduleSnapshotWrite();
       return;
     }

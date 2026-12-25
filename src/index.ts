@@ -1,5 +1,6 @@
 import { attachDatabasePool } from "@neon/functions";
 import { createHash, randomUUID } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { Pool } from "pg";
 
@@ -177,7 +178,8 @@ async function parseJson(request: Request): Promise<Record<string, unknown>> {
 // pruneSnapshotVersions (all of the last 7 days, newest per week for
 // 12 weeks, per month for 36 months, per year, newest 3 always).
 
-const MAX_SNAPSHOT_BYTES = 10_000_000;
+const MAX_SNAPSHOT_BYTES = 25_000_000;
+const MAX_GZIP_BASE64_CHARS = 15_000_000;
 
 /** Deterministic JSON encoding — must match `canonicalJsonEncode` in
  * `lib/data/canonical_json.dart` (sorted keys, recursive). */
@@ -931,6 +933,7 @@ export default async function handler(request: Request): Promise<Response> {
       const body = (await parseJson(request)) as {
         shopId?: unknown;
         data?: unknown;
+        dataGzip?: unknown;
         versionId?: unknown;
         dataHash?: unknown;
         deviceId?: unknown;
@@ -940,17 +943,42 @@ export default async function handler(request: Request): Promise<Response> {
       if (
         typeof body.shopId !== "string" ||
         body.shopId.length === 0 ||
-        body.shopId.length > 100 ||
-        typeof body.data !== "object" ||
-        body.data === null ||
-        Array.isArray(body.data)
+        body.shopId.length > 100
       ) {
         throw new HttpError(400, "invalid_body");
       }
       if (body.shopId !== profile.shopId) {
         throw new HttpError(403, "shop_mismatch");
       }
-      const data = body.data as Record<string, unknown>;
+      let rawData: unknown = body.data;
+      if (typeof body.dataGzip === "string") {
+        if (
+          body.dataGzip.length === 0 ||
+          body.dataGzip.length > MAX_GZIP_BASE64_CHARS
+        ) {
+          throw new HttpError(413, "snapshot_too_large");
+        }
+        try {
+          const unzipped = gunzipSync(Buffer.from(body.dataGzip, "base64"), {
+            maxOutputLength: MAX_SNAPSHOT_BYTES + 1024,
+          });
+          rawData = JSON.parse(unzipped.toString("utf8"));
+        } catch (error) {
+          const code = (error as { code?: string })?.code;
+          if (code === "ERR_BUFFER_TOO_LARGE") {
+            throw new HttpError(413, "snapshot_too_large");
+          }
+          throw new HttpError(400, "invalid_body");
+        }
+      }
+      if (
+        typeof rawData !== "object" ||
+        rawData === null ||
+        Array.isArray(rawData)
+      ) {
+        throw new HttpError(400, "invalid_body");
+      }
+      const data = rawData as Record<string, unknown>;
       const { version: schemaVersion, counts } = validateSnapshotData(data);
       const computedHash = shopDataHash(data);
       if (

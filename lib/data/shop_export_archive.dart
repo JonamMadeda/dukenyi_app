@@ -9,6 +9,7 @@ import 'shop_snapshot.dart';
 Uint8List shopDataExportArchive(
   ShopSnapshot snapshot, {
   required Uint8List backupBytes,
+  String? passphrase,
 }) {
   final archive = Archive();
   archive.addFile(
@@ -17,5 +18,9 @@ Uint8List shopDataExportArchive(
     final bytes = utf8.encode(entry.value);
     archive.addFile(ArchiveFile(entry.key, bytes.length, bytes));
   }
-  return Uint8List.fromList(ZipEncoder().encode(archive));
+  final cleanPassphrase = passphrase?.trim() ?? '';
+  return Uint8List.fromList(
+    ZipEncoder(password: cleanPassphrase.isEmpty ? null : cleanPassphrase)
+        .encode(archive),
+  );
 }

@@ -47,6 +47,16 @@ class NeonSessionStore {
     return (active: active, cookie: cookie, cached: cached);
   }
 
+  static Future<void> updateCookie(String cookie) async {
+    if (cookie.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(_activeKey) == true) {
+        await prefs.setString(_cookieKey, cookie);
+      }
+    } catch (_) {}
+  }
+
   static Future<void> clear() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_cookieKey);

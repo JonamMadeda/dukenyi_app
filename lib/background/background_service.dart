@@ -10,9 +10,63 @@ class BackgroundService {
   const BackgroundService._();
 
   static const _channel = MethodChannel('dukenyi/background_service');
+  static const _workerChannel = MethodChannel('dukenyi/background_sync_worker');
 
   static bool get _supported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  static void setBackgroundSyncHandler(Future<bool> Function()? handler) {
+    if (!_supported) return;
+    if (handler == null) {
+      _workerChannel.setMethodCallHandler(null);
+      return;
+    }
+    _workerChannel.setMethodCallHandler((call) async {
+      if (call.method == 'runBackgroundSync') {
+        try {
+          return await handler();
+        } catch (_) {
+          return false;
+        }
+      }
+      return null;
+    });
+  }
+
+  static Future<void> notifyHeadlessSyncDone(bool ok) async {
+    if (!_supported) return;
+    try {
+      await _workerChannel.invokeMethod<void>('backgroundSyncDone', {'ok': ok});
+    } catch (_) {}
+  }
+
+  static Future<void> scheduleBackgroundSync() async {
+    if (!_supported) return;
+    try {
+      await _workerChannel.invokeMethod<void>('scheduleBackgroundSync');
+    } catch (_) {}
+  }
+
+  static Future<void> cancelBackgroundSync() async {
+    if (!_supported) return;
+    try {
+      await _workerChannel.invokeMethod<void>('cancelBackgroundSync');
+    } catch (_) {}
+  }
+
+  static Future<void> setForeground(bool active) async {
+    if (!_supported) return;
+    try {
+      await _workerChannel.invokeMethod<void>('setForeground', {'active': active});
+    } catch (_) {}
+  }
+
+  static Future<void> requestNotificationPermission() async {
+    if (!_supported) return;
+    try {
+      await _workerChannel.invokeMethod<void>('requestNotificationPermission');
+    } catch (_) {}
+  }
 
   /// Starts (or updates) the foreground service with [text] and an
   /// optional 0–100 [progress] shown in its notification.

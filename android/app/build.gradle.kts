@@ -78,6 +78,9 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    // Required by BackgroundSyncWorker (androidx.work imports);
+    // without it compileReleaseKotlin fails on unresolved references.
+    implementation("androidx.work:work-runtime:2.9.1")
 }
 
 

@@ -248,8 +248,8 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     for (final e in events) {
       if (e.type == ShopEventType.productUpserted) {
         final last = _productEditAt[e.entityId];
-        if (last == null || e.createdAt.isAfter(last)) {
-          _productEditAt[e.entityId] = e.createdAt;
+        if (last == null || e.effectiveOrderTime.isAfter(last)) {
+          _productEditAt[e.entityId] = e.effectiveOrderTime;
         }
       }
     }
@@ -538,15 +538,16 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
             // events arrive out of order.
             _products.add(product);
             _eventCreatedOpeningQty[product.id] = product.quantity;
-            _productEditAt[product.id] = event.createdAt;
+            _productEditAt[product.id] = event.effectiveOrderTime;
           } else {
             // Ignore stale edits: an offline device's older edit arriving
             // after a newer one must not regress name/prices.
             final lastEdit = _productEditAt[product.id];
-            if (lastEdit == null || !event.createdAt.isBefore(lastEdit)) {
+            if (lastEdit == null ||
+                !event.effectiveOrderTime.isBefore(lastEdit)) {
               _products[idx] =
                   product.copyWith(quantity: _products[idx].quantity);
-              _productEditAt[product.id] = event.createdAt;
+              _productEditAt[product.id] = event.effectiveOrderTime;
             }
           }
         case ShopEventType.stockAdjusted:

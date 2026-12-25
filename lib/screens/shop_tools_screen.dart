@@ -78,7 +78,10 @@ class ShopToolsScreen extends StatelessWidget {
               Icons.fact_check_outlined,
               'Stock count',
               'Count items and review differences',
-              () => _push(context, StockCountScreen(store: store)),
+              () => _push(
+                context,
+                StockCountScreen(store: store, syncService: syncService),
+              ),
             ),
             _toolTile(
               Icons.calculate_outlined,

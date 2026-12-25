@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
+import '../data/backup_compression.dart';
 import '../models/userrole.dart';
 import 'neon_config.dart';
 import 'neon_http_client.dart';
@@ -73,6 +74,7 @@ class NeonApi {
 
   final http.Client _client;
   String? cookie;
+  void Function(String cookie)? onCookieChanged;
 
   static const _timeout = Duration(seconds: 20);
 
@@ -85,7 +87,11 @@ class NeonApi {
     final match = RegExp(
       r'(__Secure-neon-auth\.session_token=[^;,]+|[^=;,]*session[^=;,]*=[^;,]+)',
     ).firstMatch(header);
-    cookie = match?.group(1) ?? cookie;
+    final next = match?.group(1);
+    if (next != null && next.isNotEmpty && next != cookie) {
+      cookie = next;
+      onCookieChanged?.call(next);
+    }
   }
 
   Map<String, String> _headers({bool json = false, String? bearer}) {
@@ -346,12 +352,18 @@ class NeonApi {
       String? deviceId,
       int? generation,
       bool replace = false}) async {
+    final compressed = compressJsonMap(data);
+    final useGzip = compressed['encoding'] == 'gzip' &&
+        (compressed['payload'] as String).length >= 1024;
     final response = await _send((client) => client.post(
           _apiUri('/snapshot'),
           headers: _headers(json: true, bearer: token),
           body: jsonEncode({
             'shopId': shopId,
-            'data': data,
+            if (useGzip)
+              'dataGzip': compressed['payload']
+            else
+              'data': data,
             if (versionId != null) 'versionId': versionId,
             if (dataHash != null) 'dataHash': dataHash,
             if (deviceId != null) 'deviceId': deviceId,

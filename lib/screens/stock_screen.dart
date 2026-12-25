@@ -20,7 +20,9 @@ enum _StockSort { stock, name, highest }
 class StockScreen extends StatefulWidget {
   final ShopStore store;
   final UserRole role;
-  const StockScreen({super.key, required this.store, required this.role});
+  final Future<void> Function()? onRefresh;
+  const StockScreen(
+      {super.key, required this.store, required this.role, this.onRefresh});
   @override
   State<StockScreen> createState() => _StockScreenState();
 }
@@ -570,9 +572,13 @@ class _StockScreenState extends State<StockScreen> {
       // The whole page is one scroll surface: header, metrics, search and
       // the (max 15-item) inventory list scroll together, with pagination
       // as the last item at the bottom.
-      body: ListView(
-        controller: _scrollController,
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+      body: () {
+        final list = ListView(
+          controller: _scrollController,
+          physics: widget.onRefresh == null
+              ? null
+              : const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
         children: [
           Row(
             children: [
@@ -882,7 +888,11 @@ class _StockScreenState extends State<StockScreen> {
               },
             ),
         ],
-      ),
+        );
+        return widget.onRefresh == null
+            ? list
+            : RefreshIndicator(onRefresh: widget.onRefresh!, child: list);
+      }(),
     );
   }
 }
@@ -957,7 +967,10 @@ class _StockMenuItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Row(
         children: [
-          Icon(icon, size: 19),
+          // Popup menus sit on a light surface wherever this is used,
+          // so pin the icon to the dark text colour instead of
+          // inheriting the (possibly AppBar-white) icon theme.
+          Icon(icon, size: 19, color: DukenyiColors.textPrimary),
           const SizedBox(width: 12),
           Expanded(child: Text(title)),
         ],

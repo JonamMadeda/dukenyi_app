@@ -222,7 +222,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           FilledButton(
             style: suspended
                 ? null
-                : FilledButton.styleFrom(backgroundColor: DukenyiColors.error),
+                : FilledButton.styleFrom(
+                    backgroundColor: DukenyiColors.error,
+                    foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(dialogContext, true),
             child: Text(suspended ? 'Reactivate' : 'Suspend'),
           ),
@@ -266,7 +268,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               onPressed: () => Navigator.pop(dialogContext, false),
               child: const Text('Cancel')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: DukenyiColors.error),
+            style: FilledButton.styleFrom(
+              backgroundColor: DukenyiColors.error,
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.pop(dialogContext, true),
             child: const Text('Remove access'),
           ),

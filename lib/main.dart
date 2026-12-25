@@ -3,6 +3,7 @@ import 'dart:async' show Timer, unawaited;
 import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
 
+import 'data/backup_status_store.dart';
 import 'models/userrole.dart';
 import 'neon/neon_api.dart';
 import 'neon/neon_config.dart';
@@ -56,6 +57,9 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
     final key = '${session.shopId}:${session.userId}';
     if (_syncServiceKey != key) {
       _syncService?.dispose();
+      // Stamp activeShopId immediately so offline-only usage before the
+      // first cloud push still prevents a different shop from merging.
+      unawaited(BackupStatusStore.ensureActiveShop(session.shopId));
       _syncService = ShopSyncService(
         api: _neonApi,
         session: session,
@@ -197,8 +201,9 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
               future: _restoreFuture,
               builder: (context, authSnapshot) {
                 if (authSnapshot.connectionState != ConnectionState.done) {
-                  return const MaterialApp(
-                    home: Scaffold(
+                  return MaterialApp(
+                    theme: DukenyiTheme.light,
+                    home: const Scaffold(
                         body: Center(child: CircularProgressIndicator())),
                   );
                 }
@@ -253,8 +258,9 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
                       );
                     }
                     if (!storeSnapshot.hasData) {
-                      return const MaterialApp(
-                        home: Scaffold(
+                      return MaterialApp(
+                        theme: DukenyiTheme.light,
+                        home: const Scaffold(
                             body: Center(child: CircularProgressIndicator())),
                       );
                     }
@@ -273,8 +279,9 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
                       builder: (context, syncSnapshot) {
                         if (syncSnapshot.connectionState !=
                             ConnectionState.done) {
-                          return const MaterialApp(
-                            home: Scaffold(
+                          return MaterialApp(
+                            theme: DukenyiTheme.light,
+                            home: const Scaffold(
                                 body:
                                     Center(child: CircularProgressIndicator())),
                           );
@@ -296,6 +303,7 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
             );
           }
           return MaterialApp(
+            theme: DukenyiTheme.light,
             home: Scaffold(
               body: Center(
                 child: snapshot.hasError
@@ -554,7 +562,12 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                     value: 'account',
                     child: Row(
                       children: [
-                        Icon(Icons.account_circle_outlined, size: 20),
+                        // Explicit dark colour: this menu opens over a
+                        // light surface, but an uncoloured Icon here
+                        // inherits the AppBar's white icon theme and
+                        // disappears on the menu.
+                        Icon(Icons.account_circle_outlined,
+                            size: 20, color: DukenyiColors.textPrimary),
                         SizedBox(width: 12),
                         Text('Account'),
                       ],
@@ -565,7 +578,8 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                       value: 'shop_tools',
                       child: Row(
                         children: [
-                          Icon(Icons.handyman_outlined, size: 20),
+                          Icon(Icons.handyman_outlined,
+                              size: 20, color: DukenyiColors.textPrimary),
                           SizedBox(width: 12),
                           Text('Shop tools'),
                         ],

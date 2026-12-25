@@ -13,6 +13,7 @@
 //
 //   CONFIRM_RESTORE_DUMP=YES node --env-file=.env.local \
 //     scripts/restore-dump.mjs --key dumps/<key>.dnk --apply
+import { createHash } from "node:crypto";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import pg from "pg";
 import {
@@ -47,7 +48,16 @@ console.log(`dump: s3://${BUCKET}/${key}`);
 
 const res = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
 const encrypted = Buffer.from(await res.Body.transformToByteArray());
-const payload = JSON.parse(decryptDump(encrypted).toString("utf8"));
+const plainBytes = decryptDump(encrypted);
+const expectedSha256 = res.Metadata?.sha256;
+if (expectedSha256) {
+  const actualSha256 = createHash("sha256").update(plainBytes).digest("hex");
+  if (actualSha256 !== expectedSha256) {
+    console.error("Dump SHA-256 metadata mismatch; refusing to continue.");
+    process.exit(1);
+  }
+}
+const payload = JSON.parse(plainBytes.toString("utf8"));
 if (payload.format !== "dukenyi-dump") {
   console.error("Unexpected dump format; refusing to continue.");
   process.exit(1);

@@ -55,6 +55,10 @@ class ShopSyncService extends ChangeNotifier {
 
   ShopSyncStatus _status = const ShopSyncStatus();
   Timer? _debounce;
+  Timer? _pollTimer;
+  Timer? _retryTimer;
+  bool _foregroundPolling = false;
+  int _retryAttempt = 0;
   bool _nextForceSnapshot = false;
   Future<ShopSyncStatus>? _running;
   bool _disposed = false;
@@ -76,10 +80,42 @@ class ShopSyncService extends ChangeNotifier {
 
   void _onStoreChanged() => schedulePush();
 
-  /// Debounced sync: waits for a quiet period after local changes so a
-  /// burst of sales pushes one batch, not one per sale.
+  /// Enables or pauses periodic foreground polling (every 45 s) so an open
+  /// dashboard/POS screen automatically pulls changes made by other devices.
+  void setForegroundPolling(bool active) {
+    if (_disposed) return;
+    _foregroundPolling = active;
+    if (active) {
+      _pollTimer ??= Timer.periodic(const Duration(seconds: 45), (_) {
+        if (!_disposed && _foregroundPolling && _running == null) {
+          unawaited(syncNow());
+        }
+      });
+    } else {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      _retryTimer?.cancel();
+      _retryTimer = null;
+    }
+  }
+
+  void _scheduleRetry() {
+    if (_disposed || !_foregroundPolling) return;
+    if (_retryTimer?.isActive == true) return;
+    const delays = [15, 30, 60, 120];
+    final seconds = delays[_retryAttempt.clamp(0, delays.length - 1)];
+    if (_retryAttempt < delays.length - 1) _retryAttempt++;
+    _retryTimer = Timer(Duration(seconds: seconds), () {
+      if (!_disposed && _foregroundPolling && _running == null) {
+        unawaited(syncNow());
+      }
+    });
+  }
+
+  /// Debounced sync: waits briefly after local changes so a rapid multi-item
+  /// checkout pushes cleanly without hammering the API.
   void schedulePush({
-    Duration delay = const Duration(seconds: 20),
+    Duration delay = const Duration(seconds: 4),
     bool forceSnapshot = false,
   }) {
     if (_disposed) return;
@@ -108,7 +144,7 @@ class ShopSyncService extends ChangeNotifier {
   /// finish before the delay and never show a notification.
   Future<ShopSyncStatus> _runInBackground(
       bool forceSnapshot, bool manualSnapshot) async {
-    final starter = Timer(const Duration(seconds: 3), () {
+    final starter = Timer(const Duration(milliseconds: 500), () {
       unawaited(BackgroundService.start('Syncing shop data…'));
     });
     try {
@@ -133,14 +169,21 @@ class ShopSyncService extends ChangeNotifier {
 
       // Never merge this shop into a phone whose local records belong to
       // a different shop (e.g. after switching accounts on one device).
+      final local = _store.exportSnapshot();
+      final localIsEmpty = local.products.isEmpty &&
+          local.sales.isEmpty &&
+          local.restocks.isEmpty &&
+          local.expenses.isEmpty;
       if (prefs.activeShopId != null && prefs.activeShopId != shopId) {
-        final local = _store.exportSnapshot();
-        if (local.products.isNotEmpty || local.sales.isNotEmpty) {
+        if (!localIsEmpty) {
           _setError('This phone last synced a different shop, so sync is '
               'paused. Export a backup of the other shop first, or sign '
               'in to this shop on a phone with no other shop data.');
           return _status;
         }
+      }
+      if (prefs.activeShopId != shopId && localIsEmpty) {
+        await BackupStatusStore.recordActiveShop(shopId);
       }
 
       if (meta == null) {
@@ -278,6 +321,8 @@ class ShopSyncService extends ChangeNotifier {
       _finishSynced(serverGeneration, prefs, metaUpdatedAt: meta.updatedAt);
       return _status;
     } on NeonApiException catch (e) {
+      final retryable = e.statusCode != 401 && e.statusCode != 403;
+      if (retryable) _scheduleRetry();
       _setError(switch (e.statusCode) {
         409 => 'The cloud copy changed on another device. It will merge on '
             'the next sync — keep this phone open if you can.',
@@ -292,6 +337,7 @@ class ShopSyncService extends ChangeNotifier {
       return _status;
     } catch (_) {
       // Timeouts and socket failures land here.
+      _scheduleRetry();
       _setError('Cloud backup is waiting for a connection. '
           'Sales stay saved on this phone.');
       return _status;
@@ -308,14 +354,13 @@ class ShopSyncService extends ChangeNotifier {
     int serverGeneration,
     String deviceId,
   ) async {
-    final localSnapshot = _store.exportSnapshot();
-    final localHash = _hashOf(localSnapshot);
+    final initialHash = _hashOf(_store.exportSnapshot());
     final String resultHash;
-    if (meta.hash == localHash) {
+    if (meta.hash == initialHash) {
       await BackupStatusStore.recordCloudPush(
-          meta.updatedAt ?? DateTime.now(), localHash, serverGeneration,
+          meta.updatedAt ?? DateTime.now(), initialHash, serverGeneration,
           shopId: shopId);
-      resultHash = localHash;
+      resultHash = initialHash;
     } else {
       final cloud = await _api.pullSnapshotRecord(token, shopId);
       if (cloud == null) {
@@ -331,10 +376,22 @@ class ShopSyncService extends ChangeNotifier {
             'Your phone data is unchanged; back up again from Shop tools.');
         return null;
       }
-      final merged = mergeShopSnapshots(localSnapshot, cloudSnapshot);
-      final mergedHash = _hashOf(merged);
+      // Re-read the local store after the network pull so any sales
+      // recorded while downloading are preserved in the merge.
+      final latestLocal = _store.exportSnapshot();
+      final latestLocalHash = _hashOf(latestLocal);
+      var merged = mergeShopSnapshots(latestLocal, cloudSnapshot);
+      var mergedHash = _hashOf(merged);
       final cloudHash = cloud.hash ?? _hashOf(cloudSnapshot);
-      if (mergedHash != localHash) {
+      if (mergedHash != latestLocalHash) {
+        await _onBeforeReplace?.call('pre-bootstrap-merge');
+        // Re-merge synchronously after the backup await so no sale
+        // recorded during the backup write can be dropped.
+        final afterBackupLocal = _store.exportSnapshot();
+        if (_hashOf(afterBackupLocal) != latestLocalHash) {
+          merged = mergeShopSnapshots(afterBackupLocal, cloudSnapshot);
+          mergedHash = _hashOf(merged);
+        }
         _store.restoreSnapshot(merged);
         await _store.flush();
       }
@@ -367,7 +424,7 @@ class ShopSyncService extends ChangeNotifier {
     var currentCursor = cursor;
     var currentGeneration = eventGeneration ?? generation;
 
-    for (var batch = 0; batch < 40; batch++) {
+    for (var batch = 0; batch < 200; batch++) {
       final page = await _api.pullEvents(
         token,
         shopId,
@@ -407,18 +464,27 @@ class ShopSyncService extends ChangeNotifier {
 
     final pending = _store.pendingEvents();
     if (pending.isNotEmpty) {
-      final stamped = [for (final e in pending) e.stamped(deviceId)];
-      final result = await _api.pushEvents(
-        token,
-        shopId,
-        [for (final e in stamped) _dynamicMap(e.toJson())],
-      );
-      _store.markEventsSynced(pending.map((e) => e.eventId));
+      // Server caps POST /events at 500 events per request; chunk uploads
+      // so long offline periods never wedge event sync.
+      const chunkSize = 250;
+      var latestGeneration = currentGeneration;
+      for (var i = 0; i < pending.length; i += chunkSize) {
+        final end = i + chunkSize > pending.length ? pending.length : i + chunkSize;
+        final batch = pending.sublist(i, end);
+        final stamped = [for (final e in batch) e.stamped(deviceId)];
+        final result = await _api.pushEvents(
+          token,
+          shopId,
+          [for (final e in stamped) _dynamicMap(e.toJson())],
+        );
+        _store.markEventsSynced(batch.map((e) => e.eventId));
+        latestGeneration = result.generation;
+      }
       // Cursor stays where the pull left it (our just-pushed events will
       // be pulled back and deduped next sync); only the generation may
       // have rolled forward server-side, and sequence order is global.
       await BackupStatusStore.recordEventCursor(
-          currentCursor, result.generation,
+          currentCursor, latestGeneration,
           shopId: shopId);
     }
     return false;
@@ -512,6 +578,9 @@ class ShopSyncService extends ChangeNotifier {
 
   void _finishSynced(int generation, BackupStatus prefs,
       {DateTime? metaUpdatedAt}) {
+    _retryAttempt = 0;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     _set(ShopSyncStatus(
       state: ShopSyncState.synced,
       lastPushAt: _status.lastPushAt ?? prefs.lastCloudPushAt ?? metaUpdatedAt,
@@ -543,7 +612,10 @@ class ShopSyncService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _foregroundPolling = false;
     _debounce?.cancel();
+    _pollTimer?.cancel();
+    _retryTimer?.cancel();
     _store.removeListener(_onStoreChanged);
     super.dispose();
   }

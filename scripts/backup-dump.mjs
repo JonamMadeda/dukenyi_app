@@ -41,6 +41,9 @@ const client = new pg.Client({ connectionString });
 await client.connect();
 let payload;
 try {
+  // Read all tables in one REPEATABLE READ snapshot so snapshots, versions,
+  // and events remain mutually consistent even during live writes.
+  await client.query("begin isolation level repeatable read read only");
   const tables = {};
   for (const table of TABLES) {
     const { rows } = await client.query(
@@ -49,6 +52,7 @@ try {
     tables[table] = rows;
     console.log(`${table}: ${rows.length} rows`);
   }
+  await client.query("commit");
   payload = {
     format: "dukenyi-dump",
     version: 1,
@@ -56,6 +60,9 @@ try {
     branch: process.env.NEON_BRANCH ?? null,
     tables,
   };
+} catch (error) {
+  await client.query("rollback").catch(() => {});
+  throw error;
 } finally {
   await client.end();
 }

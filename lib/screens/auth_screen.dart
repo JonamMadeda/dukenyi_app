@@ -261,7 +261,11 @@ class _AuthScreenState extends State<AuthScreen> {
                         ? const SizedBox(
                             width: 20,
                             height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2))
+                            // White: the default indicator colour is the
+                            // scheme primary, i.e. brown on this brown
+                            // button and therefore invisible.
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white))
                         : Text(_isSignUp
                             ? 'Create owner account'
                             : identity == _Identity.owner

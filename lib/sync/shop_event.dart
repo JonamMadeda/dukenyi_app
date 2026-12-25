@@ -38,6 +38,7 @@ class ShopEvent {
   final String entityId;
   final Map<String, Object?> payload;
   final DateTime createdAt;
+  final DateTime? serverCreatedAt;
   final String deviceId;
 
   const ShopEvent({
@@ -46,8 +47,14 @@ class ShopEvent {
     required this.entityId,
     required this.payload,
     required this.createdAt,
+    this.serverCreatedAt,
     this.deviceId = '',
   });
+
+  /// Canonical timestamp used to resolve catalog edit order across devices:
+  /// prefers server-assigned time when available so phone clock skew does not
+  /// let older edits overwrite newer ones.
+  DateTime get effectiveOrderTime => serverCreatedAt ?? createdAt;
 
   ShopEvent stamped(String device) => ShopEvent(
         eventId: eventId,
@@ -55,6 +62,7 @@ class ShopEvent {
         entityId: entityId,
         payload: payload,
         createdAt: createdAt,
+        serverCreatedAt: serverCreatedAt,
         deviceId: device,
       );
 
@@ -64,6 +72,8 @@ class ShopEvent {
         'entityId': entityId,
         'payload': payload,
         'createdAt': createdAt.toIso8601String(),
+        if (serverCreatedAt != null)
+          'serverCreatedAt': serverCreatedAt!.toIso8601String(),
         if (deviceId.isNotEmpty) 'deviceId': deviceId,
       };
 
@@ -73,6 +83,9 @@ class ShopEvent {
         entityId: json['entityId'] as String,
         payload: Map<String, Object?>.from(json['payload'] as Map),
         createdAt: DateTime.parse(json['createdAt'] as String),
+        serverCreatedAt: json['serverCreatedAt'] is String
+            ? DateTime.tryParse(json['serverCreatedAt'] as String)
+            : null,
         deviceId: json['deviceId'] as String? ?? '',
       );
 

@@ -43,12 +43,17 @@ class AccountScreen extends StatelessWidget {
   });
 
   Future<void> _confirmSignOut(BuildContext context) async {
+    final pending = store?.pendingEventCount ?? 0;
+    final message = pending > 0
+        ? 'This device has $pending unsynced ${pending == 1 ? 'change' : 'changes'} '
+            'waiting for cloud backup. Your records stay on this phone, and '
+            'you should sign back into this same shop to finish syncing.'
+        : 'You can sign in again with your Dukenyi account any time.';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Sign out?'),
-        content: const Text(
-            'You can sign in again with your Dukenyi account any time.'),
+        content: Text(message),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),

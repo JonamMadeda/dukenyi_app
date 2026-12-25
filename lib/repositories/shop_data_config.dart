@@ -8,11 +8,21 @@ abstract final class ShopDataConfig {
       bool.fromEnvironment('SHOP_DEMO_DATA', defaultValue: false);
   static const liveDatabaseName = 'dukenyi.db';
 
+  static String _safeShopId(String shopId) {
+    final sanitized = shopId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    return sanitized.substring(0, sanitized.length > 64 ? 64 : sanitized.length);
+  }
+
+  /// Shop-scoped live database filename so multiple accounts on one device
+  /// never collide or lock each other out. Legacy single-shop `dukenyi.db`
+  /// is migrated automatically on first open for the active shop.
+  static String liveDatabaseNameFor(String? shopId) {
+    if (shopId == null || shopId.isEmpty) return liveDatabaseName;
+    return 'dukenyi_live_${_safeShopId(shopId)}.db';
+  }
+
   static String demoDatabaseName(String shopId) {
-    final safeShopId = shopId
-        .replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_')
-        .substring(0, shopId.length > 64 ? 64 : shopId.length);
-    return 'dukenyi_demo_electronics_v1_$safeShopId.db';
+    return 'dukenyi_demo_electronics_v1_${_safeShopId(shopId)}.db';
   }
 
   static ShopSeedSource seedSourceFor(bool demoData) => demo && demoData

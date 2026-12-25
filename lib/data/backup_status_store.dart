@@ -105,6 +105,25 @@ class BackupStatusStore {
     } catch (_) {}
   }
 
+  static Future<void> recordActiveShop(String shopId) async {
+    if (shopId.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_activeShopKey, shopId);
+    } catch (_) {}
+  }
+
+  static Future<void> ensureActiveShop(String shopId) async {
+    if (shopId.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final existing = prefs.getString(_activeShopKey);
+      if (existing == null || existing.isEmpty) {
+        await prefs.setString(_activeShopKey, shopId);
+      }
+    } catch (_) {}
+  }
+
   static Future<void> recordExport(DateTime at) async {
     try {
       final prefs = await SharedPreferences.getInstance();

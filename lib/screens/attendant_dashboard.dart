@@ -8,18 +8,21 @@ class AttendantDashboard extends StatelessWidget {
   final ShopStore store;
   final VoidCallback? onViewPos;
   final VoidCallback? onViewStock;
+  final Future<void> Function()? onRefresh;
   const AttendantDashboard({
     super.key,
     required this.store,
     this.onViewPos,
     this.onViewStock,
+    this.onRefresh,
   });
 
   @override
   Widget build(BuildContext context) {
     final low = store.products.where((p) => p.isLowStock).toList()
       ..sort((a, b) => a.quantity.compareTo(b.quantity));
-    return ListView(
+    final list = ListView(
+      physics: onRefresh == null ? null : const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
       children: [
         Text('Attendant dashboard',
@@ -46,6 +49,9 @@ class AttendantDashboard extends StatelessWidget {
           ])),
       ],
     );
+    return onRefresh == null
+        ? list
+        : RefreshIndicator(onRefresh: onRefresh!, child: list);
   }
 }
 

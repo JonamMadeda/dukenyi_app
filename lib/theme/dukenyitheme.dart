@@ -12,6 +12,11 @@ class DukenyiTheme {
         colorScheme: ColorScheme.fromSeed(
           seedColor: DukenyiColors.primary,
           primary: DukenyiColors.primary,
+          // Pin the paired "on" colours instead of inheriting whatever
+          // the seed palette derives: text/icons sitting on primary
+          // brown, error red or the accent must always be white.
+          onPrimary: Colors.white,
+          onError: Colors.white,
           surface: DukenyiColors.background,
           error: DukenyiColors.error,
         ),
@@ -36,12 +41,35 @@ class DukenyiTheme {
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
             backgroundColor: DukenyiColors.primary,
+            // White on brown, explicitly: never rely on the scheme's
+            // derived onPrimary for the label/icon colour here.
+            foregroundColor: Colors.white,
             minimumSize: const Size(48, 48),
+          ),
+        ),
+        // Light buttons carry the brown as their foreground; pin it so
+        // their text/icons stay brown on the light surfaces beneath.
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: DukenyiColors.primary,
+          ),
+        ),
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(
+            foregroundColor: DukenyiColors.primary,
           ),
         ),
         floatingActionButtonTheme: const FloatingActionButtonThemeData(
           backgroundColor: DukenyiColors.accent,
           foregroundColor: Colors.white,
+        ),
+        // Every loading spinner (circular, linear and the
+        // pull-to-refresh indicator) is theme brown, explicitly.
+        // Left unset these fall back to colorScheme.primary, which
+        // is purple (#6750A4) under the default unthemed MaterialApp
+        // theme -- the purple spinner seen on the loading screens.
+        progressIndicatorTheme: const ProgressIndicatorThemeData(
+          color: DukenyiColors.primary,
         ),
         inputDecorationTheme: const InputDecorationTheme(
           border: OutlineInputBorder(),

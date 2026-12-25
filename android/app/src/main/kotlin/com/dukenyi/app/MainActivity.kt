@@ -12,15 +12,39 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val workerChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            BackgroundSyncWorker.WORKER_CHANNEL
+        )
+        BackgroundSyncWorker.liveChannel = workerChannel
+        workerChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "scheduleBackgroundSync" -> {
+                    BackgroundSyncWorker.schedule(applicationContext)
+                    result.success(null)
+                }
+                "cancelBackgroundSync" -> {
+                    BackgroundSyncWorker.cancel(applicationContext)
+                    result.success(null)
+                }
+                "setForeground" -> {
+                    val active = call.argument<Boolean>("active") == true
+                    BackgroundSyncWorker.isForeground.set(active)
+                    result.success(null)
+                }
+                "requestNotificationPermission" -> {
+                    maybeRequestNotificationPermission()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "dukenyi/background_service"
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "start", "update" -> {
-                    if (call.method == "start") {
-                        maybeRequestNotificationPermission()
-                    }
                     val intent = Intent(this, BackgroundSyncService::class.java).apply {
                         putExtra(
                             BackgroundSyncService.EXTRA_TEXT,
@@ -50,6 +74,11 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        BackgroundSyncWorker.liveChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun maybeRequestNotificationPermission() {
