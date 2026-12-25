@@ -7,6 +7,7 @@ import '../models/userrole.dart';
 import '../repositories/shop_store.dart';
 import '../sync/shop_sync_service.dart';
 import '../theme/dukenyicolors.dart';
+import '../theme/dukenyisizes.dart';
 import '../widgets/common.dart';
 import 'sale_receipt_sheet.dart';
 
@@ -242,12 +243,14 @@ class _SaleScreenState extends State<SaleScreen> {
                       }),
                       icon: const Icon(Icons.close),
                     ),
+              // Global dense search-field size (theme + tokens).
               isDense: true,
+              contentPadding: DukenyiSizes.searchFieldPadding,
             ),
           ),
         ),
         SizedBox(
-          height: 44,
+          height: DukenyiSizes.buttonHeight,
           child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             scrollDirection: Axis.horizontal,
@@ -897,7 +900,6 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
                     decoration: const InputDecoration(
                       labelText:
                           'Discount (optional, max ${SaleDiscountPolicy.maxPercent}%)',
-                      isDense: true,
                     ),
                   ),
                 if (widget.role == UserRole.owner && discount > 0)
@@ -912,7 +914,6 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
                           ? 'Discount reason (required above ${SaleDiscountPolicy.reasonRequiredAbovePercent}%)'
                           : 'Discount reason (optional)',
                       counterText: '',
-                      isDense: true,
                     ),
                   ),
                 const SizedBox(height: 8),
@@ -990,7 +991,6 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
                       decoration: const InputDecoration(
                         labelText: 'M-Pesa transaction reference (required)',
                         counterText: '',
-                        isDense: true,
                       ),
                     ),
                   ),
@@ -1006,7 +1006,6 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
                       decoration: const InputDecoration(
                         labelText: 'Cash received (blank = exact amount)',
                         prefixText: 'KSh ',
-                        isDense: true,
                       ),
                     ),
                   ),

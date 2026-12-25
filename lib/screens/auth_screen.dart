@@ -255,8 +255,6 @@ class _AuthScreenState extends State<AuthScreen> {
                   const SizedBox(height: 20),
                   FilledButton(
                     onPressed: _busy ? null : _submit,
-                    style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(52)),
                     child: _busy
                         ? const SizedBox(
                             width: 20,

@@ -11,6 +11,12 @@ Map<String, Object?> compressJsonMap(Map<String, Object?> data) => {
       ),
     };
 
+/// Web has no background isolate for this; compression there is
+/// already via the pure-Dart encoder and snapshots are small.
+Future<Map<String, Object?>> compressJsonMapAsync(
+        Map<String, Object?> data) async =>
+    compressJsonMap(data);
+
 Map<String, Object?> decompressJsonMap(Map<String, Object?> stored) {
   final payload = stored['payload'] as String;
   final text = stored['encoding'] == 'gzip'

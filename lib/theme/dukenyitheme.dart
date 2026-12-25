@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'dukenyicolors.dart';
+import 'dukenyisizes.dart';
 
 class DukenyiTheme {
   static ThemeData? _light;
@@ -38,26 +39,43 @@ class DukenyiTheme {
             height: 1.4,
           ),
         ),
+        // All button types share one global height (DukenyiSizes) so
+        // filled, outlined and text buttons line up visually; light
+        // buttons carry the brown as their foreground.
         filledButtonTheme: FilledButtonThemeData(
           style: FilledButton.styleFrom(
             backgroundColor: DukenyiColors.primary,
             // White on brown, explicitly: never rely on the scheme's
             // derived onPrimary for the label/icon colour here.
             foregroundColor: Colors.white,
-            minimumSize: const Size(48, 48),
+            minimumSize: const Size(48, DukenyiSizes.buttonHeight),
           ),
         ),
-        // Light buttons carry the brown as their foreground; pin it so
-        // their text/icons stay brown on the light surfaces beneath.
         outlinedButtonTheme: OutlinedButtonThemeData(
           style: OutlinedButton.styleFrom(
             foregroundColor: DukenyiColors.primary,
+            minimumSize: const Size(48, DukenyiSizes.buttonHeight),
           ),
         ),
         textButtonTheme: TextButtonThemeData(
           style: TextButton.styleFrom(
             foregroundColor: DukenyiColors.primary,
+            minimumSize: const Size(48, DukenyiSizes.buttonHeight),
           ),
+        ),
+        segmentedButtonTheme: SegmentedButtonThemeData(
+          style: SegmentedButton.styleFrom(
+            minimumSize: const Size(48, DukenyiSizes.buttonHeight),
+          ),
+        ),
+        iconButtonTheme: IconButtonThemeData(
+          style: IconButton.styleFrom(
+            minimumSize: const Size(
+                DukenyiSizes.iconButtonSize, DukenyiSizes.iconButtonSize),
+          ),
+        ),
+        chipTheme: const ChipThemeData(
+          padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         ),
         floatingActionButtonTheme: const FloatingActionButtonThemeData(
           backgroundColor: DukenyiColors.accent,
@@ -71,10 +89,26 @@ class DukenyiTheme {
         progressIndicatorTheme: const ProgressIndicatorThemeData(
           color: DukenyiColors.primary,
         ),
+        // One field look everywhere: same radius and border colours
+        // for every text field, dropdown and search field. Dense
+        // search fields opt in with DukenyiSizes.searchFieldPadding.
         inputDecorationTheme: const InputDecorationTheme(
-          border: OutlineInputBorder(),
           filled: true,
           fillColor: Colors.white,
+          border: OutlineInputBorder(
+            borderRadius:
+                BorderRadius.all(Radius.circular(DukenyiSizes.fieldRadius)),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius:
+                BorderRadius.all(Radius.circular(DukenyiSizes.fieldRadius)),
+            borderSide: BorderSide(color: DukenyiColors.border),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius:
+                BorderRadius.all(Radius.circular(DukenyiSizes.fieldRadius)),
+            borderSide: BorderSide(color: DukenyiColors.primary, width: 2),
+          ),
         ),
         textTheme: const TextTheme(
           headlineSmall: TextStyle(

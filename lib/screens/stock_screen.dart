@@ -9,6 +9,7 @@ import '../models/product.dart';
 import '../models/userrole.dart';
 import '../repositories/shop_store.dart';
 import '../theme/dukenyicolors.dart';
+import '../theme/dukenyisizes.dart';
 import '../widgets/common.dart';
 import 'restock_screen.dart';
 import 'stock_movements_sheet.dart';
@@ -748,24 +749,12 @@ class _StockScreenState extends State<StockScreen> {
                     _page = 0;
                   }),
                   decoration: InputDecoration(
-                    // Rounded to match the cards/buttons around it.
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      borderSide: const BorderSide(color: DukenyiColors.border),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      borderSide:
-                          const BorderSide(color: DukenyiColors.primary),
-                    ),
                     hintText: 'Search inventory',
-                    // Denser field so its height matches the Sort button.
+                    // Dense search height (global size token) so the
+                    // field matches the Sort button beside it; border
+                    // and radius come from the global input theme.
                     isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 12),
+                    contentPadding: DukenyiSizes.searchFieldPadding,
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: query.isEmpty
                         ? null
@@ -804,8 +793,9 @@ class _StockScreenState extends State<StockScreen> {
                   ),
                 ],
                 child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                  height: DukenyiSizes.buttonHeight,
+                  alignment: Alignment.centerLeft,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                   decoration: BoxDecoration(
                     border: Border.all(color: DukenyiColors.border),
                     borderRadius: BorderRadius.circular(16),
@@ -1087,8 +1077,12 @@ class _StockTable extends StatelessWidget {
             width: 45,
             child: Text(
               '${product.quantity}',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
+              // Same size as the other primary cell text (product
+              // name, price): bodyMedium semibold with tabular
+              // figures so quantities line up across rows.
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
             ),
           ),
@@ -1152,7 +1146,8 @@ class _StockTable extends StatelessWidget {
                     child: FilledButton.icon(
                       style: FilledButton.styleFrom(
                         visualDensity: VisualDensity.compact,
-                        minimumSize: const Size(0, 36),
+                        minimumSize:
+                            const Size(0, DukenyiSizes.denseButtonHeight),
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                       ),
                       onPressed: () => onRestock(product),

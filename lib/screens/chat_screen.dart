@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/dukenyicolors.dart';
+import '../theme/dukenyisizes.dart';
 
 /// AI chatbot page.
 ///
@@ -133,7 +134,7 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
           SizedBox(
-            height: 44,
+            height: DukenyiSizes.buttonHeight,
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -180,15 +181,12 @@ class _ChatScreenState extends State<ChatScreen> {
                             controller: _controller,
                             textInputAction: TextInputAction.send,
                             onSubmitted: (_) => _send(),
-                            decoration: InputDecoration(
+                            decoration: const InputDecoration(
                               hintText: 'Message Dukenyi AI...',
-                              filled: true,
-                              fillColor: Colors.white,
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(24),
-                              ),
-                              contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 16, vertical: 10),
+                              // Global search-field size/border from
+                              // the theme + size tokens.
+                              isDense: true,
+                              contentPadding: DukenyiSizes.searchFieldPadding,
                             ),
                           ),
                         ),

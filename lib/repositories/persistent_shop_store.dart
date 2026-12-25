@@ -339,7 +339,9 @@ class PersistentShopStore extends LocalShopStore {
     await _backups.record(key).put(backups, {
       'createdAt': now.toIso8601String(),
       'reason': reason,
-      ...compressJsonMap(_snapshot()),
+      // Gzip on a background isolate so creating a backup never
+      // blocks the UI (app start, save flows).
+      ...(await compressJsonMapAsync(_snapshot())),
     });
     await BackupStatusStore.recordLocalBackup(now);
     await _pruneLocalBackups();
@@ -401,16 +403,33 @@ class PersistentShopStore extends LocalShopStore {
     return entries;
   }
 
+  /// Backup keys/dates only, without decompressing any payload.
+  /// `createdAt` is stored in plaintext next to the compressed
+  /// snapshot, and that is all the startup paths (daily-backup
+  /// check, pruning) need. Decoding every backup at launch ran
+  /// seconds of synchronous gzip/JSON work on the UI isolate and
+  /// froze the loading spinner.
+  Future<List<BackupPoint>> _backupPoints() async {
+    final backups = _backupDatabase;
+    if (backups == null) return const [];
+    final records = await _backups.find(backups);
+    return [
+      for (final r in records)
+        BackupPoint(
+          r.key,
+          DateTime.tryParse('${r.value['createdAt'] ?? ''}') ?? DateTime(1970),
+        ),
+    ];
+  }
+
   Future<void> _pruneLocalBackups() async {
     final backups = _backupDatabase;
     if (backups == null) return;
     try {
-      final entries = await _backupEntries();
-      final keep = selectBackupsToKeep(
-          [for (final e in entries) BackupPoint(e.key, e.createdAt)],
-          DateTime.now());
+      final points = await _backupPoints();
+      final keep = selectBackupsToKeep(points, DateTime.now());
       final keepKeys = {for (final k in keep) k.key};
-      for (final e in entries) {
+      for (final e in points) {
         if (!keepKeys.contains(e.key)) {
           await _backups.record(e.key).delete(backups);
         }
@@ -423,14 +442,18 @@ class PersistentShopStore extends LocalShopStore {
   Future<void> _maybeDailyBackup() async {
     if (_backupDatabase == null) return;
     try {
-      final entries = await _backupEntries();
+      // Metadata only: never decompress backups just to check dates.
+      final points = await _backupPoints();
       final now = DateTime.now();
-      final hasToday = entries.any((e) =>
+      final hasToday = points.any((e) =>
           e.createdAt.year == now.year &&
           e.createdAt.month == now.month &&
           e.createdAt.day == now.day);
-      final latestOld = entries.isEmpty ||
-          now.difference(entries.first.createdAt) > const Duration(hours: 20);
+      final latest = points.isEmpty
+          ? null
+          : points.reduce((a, b) => a.createdAt.isAfter(b.createdAt) ? a : b);
+      final latestOld = latest == null ||
+          now.difference(latest.createdAt) > const Duration(hours: 20);
       if (!hasToday || latestOld) {
         await createLocalBackup(reason: 'daily');
       }

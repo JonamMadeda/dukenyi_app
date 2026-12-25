@@ -5,6 +5,7 @@ import '../models/sale_return.dart';
 import '../models/userrole.dart';
 import '../repositories/shop_store.dart';
 import '../theme/dukenyicolors.dart';
+import '../theme/dukenyisizes.dart';
 import '../widgets/common.dart';
 
 enum SalesPeriod { all, day, week, month, year, custom }
@@ -308,8 +309,9 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     // scroll together, with pagination as the last item at the bottom.
     final list = ListView(
       controller: _scrollController,
-      physics:
-          widget.onRefresh == null ? null : const AlwaysScrollableScrollPhysics(),
+      physics: widget.onRefresh == null
+          ? null
+          : const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.only(bottom: 16),
       children: [
         Padding(
@@ -358,7 +360,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     ),
                 ],
                 child: Container(
-                  constraints: const BoxConstraints(minHeight: 44),
+                  constraints: const BoxConstraints(
+                      minHeight: DukenyiSizes.buttonHeight),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
                     color: DukenyiColors.surface,
@@ -437,20 +440,9 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     _page = 0;
                   }),
                   decoration: InputDecoration(
-                    // Rounded to match the cards/buttons around it.
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      borderSide: const BorderSide(color: DukenyiColors.border),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      borderSide:
-                          const BorderSide(color: DukenyiColors.primary),
-                    ),
                     hintText: 'Search products or sale reference',
+                    // Global search-field size/border (theme + tokens).
+                    contentPadding: DukenyiSizes.searchFieldPadding,
                     prefixIcon: const Icon(Icons.search),
                     suffixIcon: query.isEmpty
                         ? null
@@ -478,7 +470,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                 ),
                 label: const Text('Filter'),
                 style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(88, 48),
+                  minimumSize: const Size(88, DukenyiSizes.buttonHeight),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   visualDensity: VisualDensity.compact,
                 ),
@@ -1020,7 +1012,7 @@ class _SalesTable extends StatelessWidget {
                 child: FilledButton.icon(
                   style: FilledButton.styleFrom(
                     visualDensity: VisualDensity.compact,
-                    minimumSize: const Size(0, 36),
+                    minimumSize: const Size(0, DukenyiSizes.denseButtonHeight),
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                   ),
                   onPressed: onPressed,

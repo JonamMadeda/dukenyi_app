@@ -371,6 +371,16 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
   // ("Open POS") and Sales ("New sale") — so it is absent from visibleTabs.
   List<int> get visibleTabs =>
       role == UserRole.owner ? const [0, 2, 3, 4] : const [0, 3, 4];
+
+  // Tabs are built lazily on first visit (and kept alive afterwards
+  // by the IndexedStack), so opening the app doesn't construct every
+  // screen's widget tree up front.
+  final _visitedTabs = <int>{0};
+
+  void _goToTab(int next) => setState(() {
+        tab = next;
+        _visitedTabs.add(next);
+      });
   bool _updatePrompted = false;
   bool _checkingForUpdate = false;
   Timer? _updateCheckTimer;
@@ -509,6 +519,7 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                   onSelected: (r) => setState(() {
                     role = r;
                     tab = 0;
+                    _visitedTabs.add(0);
                   }),
                   itemBuilder: (_) => [
                     for (final r
@@ -593,44 +604,53 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
             index: tab,
             children: [
               // RepaintBoundary per tab so scrolling/switching one tab
-              // doesn't repaint the others.
+              // doesn't repaint the others. Unvisited tabs stay
+              // unbuilt (SizedBox.shrink) until first opened.
               RepaintBoundary(
                 child: SummaryScreen(
                   store: store,
                   role: role,
-                  onViewSales: () => setState(() => tab = 2),
-                  onViewPos: () => setState(() => tab = 1),
-                  onViewStock: () => setState(() => tab = 3),
+                  onViewSales: () => _goToTab(2),
+                  onViewPos: () => _goToTab(1),
+                  onViewStock: () => _goToTab(3),
                 ),
               ),
               RepaintBoundary(
-                child: SaleScreen(
-                  store: store,
-                  role: role,
-                  syncService: widget.syncService,
-                  operatorId: widget.neonSession?.userId,
-                  operatorName: widget.neonSession?.displayName ??
-                      widget.neonSession?.email,
-                ),
+                child: _visitedTabs.contains(1)
+                    ? SaleScreen(
+                        store: store,
+                        role: role,
+                        syncService: widget.syncService,
+                        operatorId: widget.neonSession?.userId,
+                        operatorName: widget.neonSession?.displayName ??
+                            widget.neonSession?.email,
+                      )
+                    : const SizedBox.shrink(),
               ),
               RepaintBoundary(
-                child: role == UserRole.owner
+                child: _visitedTabs.contains(2) && role == UserRole.owner
                     ? SalesHistoryScreen(
                         store: store,
                         role: role,
                         operatorId: widget.neonSession?.userId,
                         operatorName: widget.neonSession?.displayName ??
                             widget.neonSession?.email,
-                        onOpenPos: () => setState(() => tab = 1),
+                        onOpenPos: () => _goToTab(1),
                       )
                     : const SizedBox.shrink(),
               ),
               RepaintBoundary(
-                child: role == UserRole.owner
-                    ? StockScreen(store: store, role: role)
-                    : AttendantStockScreen(store: store),
+                child: _visitedTabs.contains(3)
+                    ? (role == UserRole.owner
+                        ? StockScreen(store: store, role: role)
+                        : AttendantStockScreen(store: store))
+                    : const SizedBox.shrink(),
               ),
-              const RepaintBoundary(child: ChatScreen()),
+              RepaintBoundary(
+                child: _visitedTabs.contains(4)
+                    ? const ChatScreen()
+                    : const SizedBox.shrink(),
+              ),
             ],
           ),
           bottomNavigationBar: NavigationBar(
@@ -638,7 +658,7 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
             // while it is open (it is launched from Summary/Sales).
             selectedIndex:
                 visibleTabs.contains(tab) ? visibleTabs.indexOf(tab) : 0,
-            onDestinationSelected: (i) => setState(() => tab = visibleTabs[i]),
+            onDestinationSelected: (i) => _goToTab(visibleTabs[i]),
             destinations: [
               const NavigationDestination(
                 icon: Icon(Icons.bar_chart_outlined),

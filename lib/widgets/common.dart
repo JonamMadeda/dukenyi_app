@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/dukenyicolors.dart';
+import '../theme/dukenyisizes.dart';
 import '../repositories/shop_store.dart';
 
 final _thousandsSeparator = RegExp(r'\B(?=(\d{3})+(?!\d))');
@@ -91,6 +92,9 @@ class SearchField extends StatelessWidget {
           decoration: InputDecoration(
             hintText: hint,
             prefixIcon: const Icon(Icons.search),
+            // Dense search-field height from the global size token.
+            isDense: true,
+            contentPadding: DukenyiSizes.searchFieldPadding,
           ),
         ),
       );
