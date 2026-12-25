@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- Foreground service keeps update downloads / cloud sync running
          with the screen off (see BackgroundSyncService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -25,6 +26,22 @@
             android:name=".BackgroundSyncService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- WorkManager must NOT auto-initialize at process start: its
+             WorkManagerInitializer reflectively creates Room's
+             WorkDatabase_Impl, which R8 obfuscation breaks in release
+             builds (launch crash in v2.3.9). The background worker is
+             not scheduled yet; when it is wired up, initialize
+             WorkManager manually (WorkManager.initialize) and add R8
+             keep rules for the Room impls first. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
         <activity
             android:name=".MainActivity"
             android:exported="true"
