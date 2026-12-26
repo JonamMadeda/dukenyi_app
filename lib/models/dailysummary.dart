@@ -27,4 +27,4 @@ class DailySummary {
       : (netProfit - previousNetProfit) * 100 / previousNetProfit;
 }
 
-enum SummaryPeriod { today, week, month }
+enum SummaryPeriod { today, week, month, year }

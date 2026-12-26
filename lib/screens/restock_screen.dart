@@ -160,7 +160,8 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     if (confirmed != true || !mounted) return;
     try {
       widget.store.cancelPurchaseOrder(order.id);
-      await persistChanges(context, widget.store);
+      await persistChanges(context, widget.store,
+          successMessage: 'Purchase order cancelled.');
     } on ArgumentError catch (error) {
       if (mounted) showMessage(context, error.message.toString());
     }
@@ -171,9 +172,16 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
       text: '${order.outstandingQuantity > 0 ? order.outstandingQuantity : 0}',
     );
     final price = TextEditingController(text: '${order.buyingPrice}');
+    // Dispose only after the dialog route has finished leaving the
+    // tree (see stock_screen edit()): the popped future completes
+    // before the exit animation, while the fields are still mounted.
+    ModalRoute<dynamic>? dialogRoute;
     final values = await showDialog<(int, int)>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => Builder(
+        builder: (dialogContext) {
+          dialogRoute ??= ModalRoute.of(dialogContext);
+          return AlertDialog(
         title: Text('Receive ${order.productName}'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -216,15 +224,18 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
             child: const Text('Receive stock'),
           ),
         ],
+          );
+        },
       ),
     );
+    await dialogRoute?.completed;
     quantity.dispose();
     price.dispose();
     if (values == null || !mounted) return;
     try {
       widget.store.receivePurchaseOrder(order.id, values.$1, values.$2);
-      final saved = await persistChanges(context, widget.store);
-      if (saved && mounted) showMessage(context, 'Receipt saved.');
+      await persistChanges(context, widget.store,
+          successMessage: 'Receipt saved.');
     } on ArgumentError catch (error) {
       if (mounted) showMessage(context, error.message.toString());
     }
@@ -260,7 +271,11 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                           : order.cancelled
                               ? const Text('Cancelled')
                               : order.isOpen
-                                  ? Column(
+                                  // Side by side, not stacked: two
+                                  // minimum-height buttons in a Column
+                                  // overflow the tile height allotted
+                                  // by the title/subtitle.
+                                  ? Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         TextButton(

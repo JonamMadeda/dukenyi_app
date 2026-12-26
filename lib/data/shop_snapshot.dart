@@ -24,6 +24,12 @@ class ShopSnapshot {
   final List<ClosingRecord> closings;
   final List<StockCountRecord> counts;
 
+  /// Tombstones of owner-deleted products. Carried in snapshots so a
+  /// union-merge during bootstrap cannot resurrect a product whose
+  /// deletion event this device never saw (e.g. pruned while offline).
+  /// Empty in backups that predate product deletion.
+  final List<String> deletedProductIds;
+
   const ShopSnapshot({
     required this.products,
     required this.sales,
@@ -34,6 +40,7 @@ class ShopSnapshot {
     this.adjustments = const [],
     this.closings = const [],
     this.counts = const [],
+    this.deletedProductIds = const [],
   });
 
   JsonMap toJson() => {
@@ -197,7 +204,25 @@ class ShopSnapshot {
               ],
             }
         ],
+        if (deletedProductIds.isNotEmpty)
+          'deletedProductIds': [...deletedProductIds]..sort(),
       };
+
+  static List<String> _deletedProductIds(JsonMap data) {
+    final value = data['deletedProductIds'];
+    if (value == null) return const [];
+    if (value is! List) {
+      throw const FormatException('Invalid deletedProductIds.');
+    }
+    final ids = <String>{};
+    for (final entry in value) {
+      if (entry is! String || entry.isEmpty) {
+        throw const FormatException('Invalid deletedProductIds.');
+      }
+      ids.add(entry);
+    }
+    return ids.toList()..sort();
+  }
 
   static List<JsonMap> _rows(JsonMap data, String key,
       {bool required = false}) {
@@ -373,6 +398,7 @@ class ShopSnapshot {
               ],
               actorRole: c['actorRole'] as String? ?? 'unknown')
       ],
+      deletedProductIds: _deletedProductIds(data),
     );
     snapshot.validate();
     return snapshot;

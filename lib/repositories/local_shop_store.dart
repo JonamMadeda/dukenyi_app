@@ -40,15 +40,23 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     List<StockAdjustment> adjustments = const [],
     List<ClosingRecord> closings = const [],
     List<StockCountRecord> counts = const [],
+    List<String> deletedProductIds = const [],
     bool migrateStockLedger = false,
   }) {
-    _products.addAll(products);
+    final tombstones = deletedProductIds.toSet();
+    for (final id in tombstones) {
+      _deletedProductAt[id] = DateTime.now();
+    }
+    _products.addAll(products.where((p) => !tombstones.contains(p.id)));
+    // Adjustments for tombstoned products are dropped below via the
+    // filtered addAll; other collections are added unchanged.
     _sales.addAll(sales);
     _saleReturns.addAll(saleReturns);
     _restocks.addAll(restocks);
     _purchaseOrders.addAll(purchaseOrders);
     _expenses.addAll(expenses);
-    _adjustments.addAll(adjustments);
+    _adjustments
+        .addAll(adjustments.where((a) => !tombstones.contains(a.productId)));
     _closings.addAll(closings);
     _counts.addAll(counts);
     if (migrateStockLedger) _ensureOpeningBalances();
@@ -209,6 +217,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   final List<ShopEvent> _deferredEvents = [];
   final Map<String, int> _eventCreatedOpeningQty = {};
   final Map<String, DateTime> _productEditAt = {};
+  // Tombstones from productDeleted so a stale productUpserted replayed
+  // afterwards cannot resurrect a deleted product.
+  final Map<String, DateTime> _deletedProductAt = {};
   bool _applyingRemote = false;
 
   /// Optional sink called for every journaled event: (event, isPending).
@@ -245,8 +256,17 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     _deferredEvents.clear();
     _eventCreatedOpeningQty.clear();
     _productEditAt.clear();
+    // Keep snapshot-seeded tombstones as the base: journal events below
+    // refine them with their real timestamps, but a journal that no
+    // longer contains the delete event must not lose the tombstone.
     for (final e in events) {
-      if (e.type == ShopEventType.productUpserted) {
+      if (e.type == ShopEventType.productDeleted) {
+        _deletedProductAt[e.entityId] = e.effectiveOrderTime;
+      } else if (e.type == ShopEventType.productUpserted) {
+        final deletedAt = _deletedProductAt[e.entityId];
+        if (deletedAt == null || e.effectiveOrderTime.isAfter(deletedAt)) {
+          _deletedProductAt.remove(e.entityId);
+        }
         final last = _productEditAt[e.entityId];
         if (last == null || e.effectiveOrderTime.isAfter(last)) {
           _productEditAt[e.entityId] = e.effectiveOrderTime;
@@ -263,6 +283,7 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     _deferredEvents.clear();
     _eventCreatedOpeningQty.clear();
     _productEditAt.clear();
+    _deletedProductAt.clear();
   }
 
   /// Drops synced (already replicated) journal entries older than
@@ -527,8 +548,18 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
           if (idx >= 0 && !_expenses[idx].voided) {
             _expenses[idx] = _expenses[idx].asVoided();
           }
+        case ShopEventType.productDeleted:
+          _removeProductLocally(event.entityId);
+          _deletedProductAt[event.entityId] = event.effectiveOrderTime;
         case ShopEventType.productUpserted:
           final product = productFromRow(event.payload);
+          final deletedAt = _deletedProductAt[product.id];
+          if (deletedAt != null &&
+              !event.effectiveOrderTime.isAfter(deletedAt)) {
+            // Stale edit from before the deletion: do not resurrect.
+            break;
+          }
+          _deletedProductAt.remove(product.id);
           final idx = _products.indexWhere((p) => p.id == product.id);
           if (idx < 0) {
             // Create with the sender's opening quantity; the opening
@@ -665,6 +696,7 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         adjustments: List.of(_adjustments),
         closings: List.of(_closings),
         counts: List.of(_counts),
+        deletedProductIds: _deletedProductAt.keys.toList()..sort(),
       );
 
   @override
@@ -672,9 +704,10 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     snapshot.validate();
     // Copy first so restoring a snapshot cannot alias the store's lists.
     final copy = ShopSnapshot.fromJson(snapshot.toJson());
+    final tombstones = copy.deletedProductIds.toSet();
     _products
       ..clear()
-      ..addAll(copy.products);
+      ..addAll(copy.products.where((p) => !tombstones.contains(p.id)));
     _sales
       ..clear()
       ..addAll(copy.sales);
@@ -692,7 +725,8 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
       ..addAll(copy.expenses);
     _adjustments
       ..clear()
-      ..addAll(copy.adjustments);
+      ..addAll(
+          copy.adjustments.where((a) => !tombstones.contains(a.productId)));
     _closings
       ..clear()
       ..addAll(copy.closings);
@@ -702,6 +736,12 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     // A restored snapshot re-baselines the shop: the journal that led to
     // the previous state no longer applies to these records.
     _clearJournal();
+    // Snapshot tombstones block stale pre-restore upserts for deleted
+    // products from resurrecting them (see productDeleted handling).
+    final restoredAt = DateTime.now();
+    for (final id in tombstones) {
+      _deletedProductAt[id] = restoredAt;
+    }
     notifyListeners();
   }
 
@@ -1028,11 +1068,98 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         _emit(ShopEventType.productUpserted, product.id, productRow(product));
     if (productEvent != null) {
       _productEditAt[product.id] = productEvent.createdAt;
+      _deletedProductAt.remove(product.id);
     }
     if (adjustment != null) {
       _emit(ShopEventType.stockAdjusted, adjustment.id,
           adjustmentRow(adjustment));
     }
+    notifyListeners();
+  }
+
+  bool _eventReferencesProduct(ShopEvent event, String productId) {
+    if (event.entityId == productId ||
+        event.payload['productId'] == productId) {
+      return true;
+    }
+    try {
+      return switch (event.type) {
+        ShopEventType.saleCreated =>
+          saleFromRow(event.payload).items.any((i) => i.productId == productId),
+        ShopEventType.saleReturned => saleReturnFromRow(event.payload)
+            .items
+            .any((i) => i.productId == productId),
+        ShopEventType.purchaseOrderReceived => restockFromRow(
+                    Map<String, Object?>.from(event.payload['restock'] as Map))
+                .productId ==
+            productId,
+        ShopEventType.countRecorded =>
+          countFromRow(Map<String, Object?>.from(event.payload['count'] as Map))
+              .lines
+              .any((l) => l.productId == productId),
+        _ => false,
+      };
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Removes a product and its own stock-ledger adjustments (the opening
+  /// balance of a never-traded product), and drops any deferred remote
+  /// events that referenced it so they cannot be applied later.
+  void _removeProductLocally(String id) {
+    _products.removeWhere((p) => p.id == id);
+    _adjustments.removeWhere((a) => a.productId == id);
+    _productEditAt.remove(id);
+    _eventCreatedOpeningQty.remove(id);
+    _deferredEvents.removeWhere((e) => _eventReferencesProduct(e, id));
+  }
+
+  @override
+  void deleteProduct(String id, {UserRole actorRole = UserRole.owner}) {
+    if (actorRole != UserRole.owner) {
+      throw ArgumentError('Only the shop owner can delete products.');
+    }
+    final index = _products.indexWhere((p) => p.id == id);
+    if (index < 0) {
+      throw ArgumentError(
+          'Product not found. It may already have been deleted.');
+    }
+    final product = _products[index];
+    final saleCount =
+        _sales.where((s) => s.items.any((i) => i.productId == id)).length;
+    if (saleCount > 0) {
+      throw ArgumentError(
+          'Cannot delete "${product.name}": it appears in $saleCount '
+          'recorded sale(s), and sales history must stay intact. '
+          'Deletion is available for products with no sales or restock '
+          'history.');
+    }
+    final restockCount = _restocks.where((r) => r.productId == id).length;
+    if (restockCount > 0) {
+      throw ArgumentError(
+          'Cannot delete "${product.name}": it has $restockCount '
+          'recorded restock(s). Deletion is available for products with '
+          'no sales or restock history.');
+    }
+    final orderCount = _purchaseOrders.where((o) => o.productId == id).length;
+    if (orderCount > 0) {
+      throw ArgumentError(
+          'Cannot delete "${product.name}": $orderCount purchase '
+          'order(s) reference it. Remove or receive those orders first.');
+    }
+    final countCount =
+        _counts.where((c) => c.lines.any((l) => l.productId == id)).length;
+    if (countCount > 0) {
+      throw ArgumentError('Cannot delete "${product.name}": it is recorded in '
+          '$countCount stock count(s).');
+    }
+    _removeProductLocally(id);
+    final event = _emit(ShopEventType.productDeleted, id, {
+      'id': id,
+      'name': product.name,
+    });
+    _deletedProductAt[id] = event?.createdAt ?? DateTime.now();
     notifyListeners();
   }
 
@@ -1471,6 +1598,11 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
           DateTime(now.year, now.month),
           DateTime(now.year, now.month + 1),
           DateTime(now.year, now.month - 1),
+        ),
+      SummaryPeriod.year => (
+          DateTime(now.year),
+          DateTime(now.year + 1),
+          DateTime(now.year - 1),
         ),
     };
     final current = _summarizeRange(start, end);

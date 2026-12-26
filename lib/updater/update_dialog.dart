@@ -208,7 +208,7 @@ Future<void> checkForUpdatesManually(BuildContext context) async {
     return;
   }
   if (result.update == null) {
-    showMessage(context, 'You are on the latest version.');
+    showSuccess(context, 'You are on the latest version.');
     return;
   }
   await showUpdateDialog(context, result.update!);

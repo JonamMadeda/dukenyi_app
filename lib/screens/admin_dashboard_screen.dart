@@ -166,7 +166,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       _email.clear();
       _password.clear();
       if (!mounted) return;
-      showMessage(context, 'User created: $email');
+      showSuccess(context, 'User created: $email');
       await _load();
       if (!mounted) return;
       setState(() => _page = 1);
@@ -193,7 +193,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         role: result['role'],
       );
       if (!mounted) return;
-      showMessage(context, 'User updated.');
+      showSuccess(context, 'User updated.');
       await _load();
     } catch (e) {
       if (!mounted) return;
@@ -240,11 +240,35 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         status: suspended ? 'active' : 'suspended',
       );
       if (!mounted) return;
-      showMessage(
+      if (suspended) {
+        showSuccess(context, 'Access reactivated for ${user['email']}.');
+      } else {
+        // Suspending is reversible through the same update API, so
+        // the toast offers a real Undo (reactivate). Removing access
+        // further below has no such reverse operation and gets none.
+        showSuccess(
           context,
-          suspended
-              ? 'Access reactivated for ${user['email']}.'
-              : 'Access suspended for ${user['email']}.');
+          'Access suspended for ${user['email']}.',
+          actionLabel: 'Undo',
+          onPressed: () async {
+            try {
+              final undoToken = await widget.api.fetchToken();
+              await widget.api.adminUpdateUser(
+                undoToken,
+                user['userId'] as String,
+                status: 'active',
+              );
+              if (!mounted) return;
+              showSuccess(
+                  context, 'Access reactivated for ${user['email']}.');
+            } catch (e) {
+              if (mounted) showMessage(context, _message(e));
+            } finally {
+              if (mounted) await _load();
+            }
+          },
+        );
+      }
       await _load();
     } catch (e) {
       if (!mounted) return;
@@ -283,7 +307,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       final token = await widget.api.fetchToken();
       await widget.api.adminDeleteUser(token, user['userId'] as String);
       if (!mounted) return;
-      showMessage(context, 'Access removed for ${user['email']}.');
+      showSuccess(context, 'Access removed for ${user['email']}.');
       await _load();
     } catch (e) {
       if (!mounted) return;

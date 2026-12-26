@@ -398,6 +398,115 @@ async function authSignUp(
   return { id: user.id, email: String(user.email ?? email) };
 }
 
+// --- Neon Auth admin operations (email / password changes) ---
+// Better Auth's admin endpoints (/admin/update-user,
+// /admin/set-user-password) only accept a session whose Neon Auth role
+// is `admin`; there is no server key. The Function therefore signs in
+// as a dedicated service account (AUTH_SERVICE_EMAIL /
+// AUTH_SERVICE_PASSWORD Function env, granted the Neon `admin` role
+// once in the Neon Console) and caches its session cookie in memory.
+// The password is forwarded to Neon Auth over TLS -- hashing happens
+// there, and the plaintext is never stored by this Function. When the
+// service account is not configured, email/password changes are
+// refused (503) rather than half-applied to app_users alone, which
+// would desync the login identifier from the profile row.
+let authServiceCookie: string | null = null;
+let authServiceCookieAt = 0;
+
+function authServiceConfigured(): boolean {
+  return Boolean(
+    process.env.AUTH_SERVICE_EMAIL && process.env.AUTH_SERVICE_PASSWORD,
+  );
+}
+
+function sessionCookiePair(setCookie: string | null): string | null {
+  if (!setCookie) return null;
+  const pairs = setCookie.matchAll(/([^=;,]+)=([^;,]*)/g);
+  for (const match of pairs) {
+    const name = match[1].trim();
+    const value = match[2];
+    if (name.includes("session_token") && value) {
+      return `${name}=${value}`;
+    }
+  }
+  return null;
+}
+
+async function getAuthServiceCookie(force = false): Promise<string> {
+  if (!authServiceConfigured()) {
+    throw new HttpError(503, "auth_admin_not_configured");
+  }
+  if (
+    !force &&
+    authServiceCookie &&
+    Date.now() - authServiceCookieAt < 45 * 60 * 1000
+  ) {
+    return authServiceCookie;
+  }
+  const base = process.env.NEON_AUTH_BASE_URL;
+  if (!base) throw new HttpError(500, "auth_not_configured");
+  const origin = process.env.APP_ORIGIN ?? "http://127.0.0.1:8080";
+  const response = await fetch(`${base}/sign-in/email`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: origin },
+    body: JSON.stringify({
+      email: (process.env.AUTH_SERVICE_EMAIL ?? "").trim().toLowerCase(),
+      password: process.env.AUTH_SERVICE_PASSWORD ?? "",
+    }),
+  });
+  const getSetCookie = (
+    response.headers as unknown as { getSetCookie?: () => string[] }
+  ).getSetCookie?.bind(response.headers);
+  const pair = sessionCookiePair(
+    getSetCookie
+      ? getSetCookie().join(", ")
+      : response.headers.get("set-cookie"),
+  );
+  if (!response.ok || !pair) {
+    console.error("auth service sign-in failed with status", response.status);
+    throw new HttpError(502, "auth_update_failed");
+  }
+  authServiceCookie = pair;
+  authServiceCookieAt = Date.now();
+  return pair;
+}
+
+async function authAdminPost(path: string, body: Record<string, unknown>): Promise<void> {
+  const base = process.env.NEON_AUTH_BASE_URL;
+  if (!base) throw new HttpError(500, "auth_not_configured");
+  const origin = process.env.APP_ORIGIN ?? "http://127.0.0.1:8080";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const cookie = await getAuthServiceCookie(attempt > 0);
+    const response = await fetch(`${base}${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: origin,
+        Cookie: cookie,
+      },
+      body: JSON.stringify(body),
+    });
+    if (response.ok) return;
+    if (response.status === 401 && attempt === 0) continue;
+    console.error("auth admin call failed", path, "status", response.status);
+    throw new HttpError(502, "auth_update_failed");
+  }
+}
+
+async function authUpdateUser(
+  userId: string,
+  data: { name?: string; email?: string },
+): Promise<void> {
+  await authAdminPost("/admin/update-user", { userId, data });
+}
+
+async function authSetUserPassword(
+  userId: string,
+  newPassword: string,
+): Promise<void> {
+  await authAdminPost("/admin/set-user-password", { userId, newPassword });
+}
+
 export default async function handler(request: Request): Promise<Response> {
   const url = new URL(request.url);
   try {
@@ -415,6 +524,7 @@ export default async function handler(request: Request): Promise<Response> {
           "GET /profile",
           "POST /attendants",
           "GET /attendants",
+          "PATCH /attendants/:id",
           "GET /admin/overview",
           "GET /admin/sync-health",
           "GET /admin/users",
@@ -431,7 +541,14 @@ export default async function handler(request: Request): Promise<Response> {
     }
 
     if (url.pathname === "/health" && request.method === "GET") {
-      await pool.query("select 1");
+      // A cold compute can fail its first connection; one short retry
+      // keeps a waking database from reporting as down.
+      try {
+        await pool.query("select 1");
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        await pool.query("select 1");
+      }
       return jsonResponse(request, {
         ok: true,
         database: true,
@@ -440,23 +557,21 @@ export default async function handler(request: Request): Promise<Response> {
     }
 
     if (url.pathname === "/auth/register-owner" && request.method === "POST") {
-      // Owner self sign-up is restricted to the development allowlist
-      // (OWNER_ALLOWLIST Function env). Attendants never self-register:
-      // owners create them via POST /attendants.
+      // Owner accounts are created by the platform admin only (the admin
+      // dashboard's POST /admin/users is the primary path; this alias
+      // enforces the same rule). Unauthenticated callers get 401 and
+      // non-admin callers 403 -- there is no owner self sign-up, and the
+      // app's sign-in screen offers no create-account path at all.
+      // Attendants likewise never self-register: owners create them via
+      // POST /attendants.
+      const { userId: adminId } = await requireAdmin(request);
       const { name, email, password } = validateCredentials(await parseJson(request));
-      const allowlist = (process.env.OWNER_ALLOWLIST ?? "")
-        .split(",")
-        .map((entry) => entry.trim().toLowerCase())
-        .filter(Boolean);
-      if (!allowlist.includes(email)) {
-        throw new HttpError(403, "owner_not_permitted");
-      }
       const user = await authSignUp(name, email, password);
       const shopId = `shop-${user.id}`;
       await pool.query(
         "insert into public.app_users (user_id, email, display_name, role, shop_id, created_by) " +
-          "values ($1, $2, $3, 'owner', $4, null)",
-        [user.id, email, name, shopId],
+          "values ($1, $2, $3, 'owner', $4, $5)",
+        [user.id, email, name, shopId, adminId],
       );
       return jsonResponse(
         request,
@@ -689,9 +804,135 @@ export default async function handler(request: Request): Promise<Response> {
         userId: r.user_id,
         email: r.email,
         displayName: r.display_name,
+        status: r.status,
         createdAt: r.created_at,
       }));
       return jsonResponse(request, { attendants });
+    }
+
+    if (url.pathname.startsWith("/attendants/") && request.method === "PATCH") {
+      // Owner updates one of their own shop's attendants: display name,
+      // login email, password and status. Email/password changes go to
+      // Neon Auth first (via the service account above); app_users is
+      // updated only after Neon Auth accepts, so the profile row can
+      // never point at an identifier the attendant cannot sign in with.
+      // Name-only and status-only edits need no Neon Auth call.
+      const { profile } = await requireProfile(request);
+      if (profile.role !== "owner") throw new HttpError(403, "owner_only");
+      const targetId = decodeURIComponent(url.pathname.slice("/attendants/".length));
+      if (!targetId || targetId.includes("/")) {
+        throw new HttpError(400, "invalid_body");
+      }
+      const target = await getProfile(targetId);
+      if (!target || target.role !== "attendant" || target.shopId !== profile.shopId) {
+        throw new HttpError(404, "attendant_not_found");
+      }
+      const body = await parseJson(request);
+      let displayName: string | undefined;
+      let email: string | undefined;
+      let password: string | undefined;
+      let status: string | undefined;
+      if (body.displayName !== undefined) {
+        if (
+          typeof body.displayName !== "string" ||
+          !body.displayName.trim() ||
+          body.displayName.trim().length > 100
+        ) {
+          throw new HttpError(400, "invalid_body");
+        }
+        displayName = body.displayName.trim();
+      }
+      if (body.email !== undefined) {
+        const clean = typeof body.email === "string"
+          ? body.email.trim().toLowerCase()
+          : "";
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+          throw new HttpError(400, "invalid_body");
+        }
+        email = clean;
+      }
+      if (body.password !== undefined && body.password !== "") {
+        if (typeof body.password !== "string" || body.password.length < 8) {
+          throw new HttpError(400, "weak_password");
+        }
+        password = body.password;
+      }
+      if (body.status !== undefined) {
+        if (body.status !== "active" && body.status !== "suspended") {
+          throw new HttpError(400, "invalid_status");
+        }
+        status = body.status;
+      }
+      if (
+        displayName === undefined &&
+        email === undefined &&
+        password === undefined &&
+        status === undefined
+      ) {
+        throw new HttpError(400, "invalid_body");
+      }
+      if (email !== undefined && email !== target.email) {
+        const clash = await pool.query(
+          "select user_id from public.app_users where lower(email) = $1 and user_id <> $2 limit 1",
+          [email, targetId],
+        );
+        if (clash.rows.length > 0) throw new HttpError(409, "email_taken");
+      }
+      const emailChanged = email !== undefined && email !== target.email;
+      const nameChanged =
+        displayName !== undefined && displayName !== target.displayName;
+      if ((emailChanged || password !== undefined) && !authServiceConfigured()) {
+        throw new HttpError(503, "auth_admin_not_configured");
+      }
+      if (emailChanged || nameChanged) {
+        await authUpdateUser(targetId, {
+          ...(emailChanged ? { email } : {}),
+          ...(nameChanged ? { name: displayName } : {}),
+        });
+      }
+      if (password !== undefined) {
+        try {
+          await authSetUserPassword(targetId, password);
+        } catch (error) {
+          // Best-effort revert of the Auth-side rename/re-email above so
+          // a failed password change leaves no half-applied update.
+          if (emailChanged || nameChanged) {
+            try {
+              await authUpdateUser(targetId, {
+                ...(emailChanged ? { email: target.email } : {}),
+                ...(nameChanged && target.displayName
+                  ? { name: target.displayName }
+                  : {}),
+              });
+            } catch {
+              // Surfaced to the caller as the original failure.
+            }
+          }
+          throw error;
+        }
+      }
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      if (displayName !== undefined) {
+        params.push(displayName);
+        sets.push(`display_name = $${params.length}`);
+      }
+      if (email !== undefined) {
+        params.push(email);
+        sets.push(`email = $${params.length}`);
+      }
+      if (status !== undefined) {
+        params.push(status);
+        sets.push(`status = $${params.length}`);
+      }
+      if (sets.length > 0) {
+        params.push(targetId);
+        await pool.query(
+          `update public.app_users set ${sets.join(", ")} where user_id = $${params.length}`,
+          params,
+        );
+      }
+      return jsonResponse(request, await getProfile(targetId));
     }
 
     if (url.pathname === "/events" && request.method === "POST") {
@@ -724,6 +965,7 @@ export default async function handler(request: Request): Promise<Response> {
         "expenseCreated",
         "expenseVoided",
         "productUpserted",
+        "productDeleted",
         "stockAdjusted",
         "closingRecorded",
         "countRecorded",
@@ -788,7 +1030,9 @@ export default async function handler(request: Request): Promise<Response> {
       // (or even its own attendant-tier) product definitions.
       if (
         profile.role !== "owner" &&
-        events.some((e) => e.type === "productUpserted")
+        events.some(
+          (e) => e.type === "productUpserted" || e.type === "productDeleted",
+        )
       ) {
         throw new HttpError(403, "product_events_owner_only");
       }

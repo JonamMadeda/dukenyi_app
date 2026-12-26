@@ -132,7 +132,7 @@ class SaleReceiptSheet extends StatelessWidget {
                 onPressed: () async {
                   await Clipboard.setData(ClipboardData(text: receiptText));
                   if (context.mounted) {
-                    showMessage(
+                    showSuccess(
                       context,
                       'Receipt copied. Paste it into a message to share.',
                     );

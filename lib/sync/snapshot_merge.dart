@@ -17,12 +17,23 @@ import '../models/stock_movement.dart';
 /// - Products are unioned by id. Name/prices/threshold come from the side
 ///   with the latest activity for that product. Missing legacy opening
 ///   balances are reconstructed from that side's quantity and movement
-///   history before the union is derived.
+///   history before the union is derived. Products tombstoned
+///   (`deletedProductIds`) on either side are excluded, with their
+///   adjustments, so deletions are never resurrected by a merge.
 ///
 /// The result is validated exactly like a restored backup.
 ShopSnapshot mergeShopSnapshots(ShopSnapshot local, ShopSnapshot remote) {
+  // Deleted-product tombstones from either side win over the union: a
+  // product deleted on one device must not be resurrected because the
+  // other device's snapshot still contains it.
+  final tombstones = <String>{
+    ...local.deletedProductIds,
+    ...remote.deletedProductIds,
+  };
   final mergedAdjustments = _unionById<StockAdjustment>(
-      local.adjustments, remote.adjustments, (x) => x.id, (a, b) => a);
+          local.adjustments, remote.adjustments, (x) => x.id, (a, b) => a)
+      .where((a) => !tombstones.contains(a.productId))
+      .toList();
   final mergedRestocks = _unionById<Restock>(
       local.restocks, remote.restocks, (x) => x.id, (a, b) => a);
   Product catalogMetadataSource(Product a, Product b) {
@@ -157,7 +168,8 @@ ShopSnapshot mergeShopSnapshots(ShopSnapshot local, ShopSnapshot remote) {
   }
 
   final productsById = <String, Product>{
-    for (final p in remote.products) p.id: p,
+    for (final p in remote.products)
+      if (!tombstones.contains(p.id)) p.id: p,
   };
   Product? findProduct(List<Product> products, String id) {
     for (final product in products) {
@@ -241,6 +253,7 @@ ShopSnapshot mergeShopSnapshots(ShopSnapshot local, ShopSnapshot remote) {
   }
 
   for (final p in local.products) {
+    if (tombstones.contains(p.id)) continue;
     final existing = productsById[p.id];
     if (existing == null) {
       productsById[p.id] = p;
@@ -250,6 +263,7 @@ ShopSnapshot mergeShopSnapshots(ShopSnapshot local, ShopSnapshot remote) {
     }
   }
   for (final p in remote.products) {
+    if (tombstones.contains(p.id)) continue;
     if (!local.products.any((localProduct) => localProduct.id == p.id)) {
       productsById[p.id] = p.copyWith(quantity: derivedQuantity(p.id));
     }
@@ -265,6 +279,7 @@ ShopSnapshot mergeShopSnapshots(ShopSnapshot local, ShopSnapshot remote) {
     adjustments: mergedAdjustments,
     closings: mergedClosings,
     counts: mergedCounts,
+    deletedProductIds: tombstones.toList()..sort(),
   );
   merged.validate();
   return merged;

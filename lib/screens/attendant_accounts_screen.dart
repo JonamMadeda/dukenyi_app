@@ -47,15 +47,65 @@ class _AttendantAccountsScreenState extends State<AttendantAccountsScreen> {
       if (error.message.contains('owner_only')) {
         return 'Only the shop owner can manage attendant accounts.';
       }
+      if (error.message.contains('attendant_not_found')) {
+        return 'That attendant no longer exists in this shop.';
+      }
+      if (error.message.contains('email_taken')) {
+        return 'That email already belongs to another account.';
+      }
+      if (error.message.contains('auth_admin_not_configured')) {
+        return 'Email and password changes are not available until the '
+            'auth service account is configured on the server. Name and '
+            'status changes still work.';
+      }
+      if (error.message.contains('auth_update_failed')) {
+        return 'Neon Auth did not accept that change. Nothing was '
+            'updated — check the details and try again.';
+      }
       if (error.message.contains('could_not_create_account')) {
         return 'That email already has an account.';
       }
       if (error.message.contains('weak_password')) {
         return 'Password must be at least 8 characters.';
       }
+      if (error.isTransient) {
+        return 'Could not reach Neon just now (it may be waking up). '
+            'Check your connection and try again.';
+      }
       return 'Request failed (${error.statusCode}). Please try again.';
     }
     return 'Could not reach Neon. Check your connection.';
+  }
+
+  Future<void> _editAttendant(Map<String, dynamic> attendant) async {
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (_) => _EditAttendantDialog(attendant: attendant),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final token = await widget.api.fetchToken();
+      await widget.api.updateAttendant(
+        token,
+        attendant['userId'] as String,
+        displayName: result['displayName'],
+        email: result['email'],
+        password: result['password'],
+        status: result['status'],
+      );
+      if (!mounted) return;
+      showSuccess(context, 'Attendant updated.');
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = _message(e));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _load() async {
@@ -86,9 +136,8 @@ class _AttendantAccountsScreenState extends State<AttendantAccountsScreen> {
       return;
     }
     if (password.length < 8) {
-      setState(
-          () => _error = 'Give the attendant a temporary password of at '
-              'least 8 characters. They can sign in with it right away.');
+      setState(() => _error = 'Give the attendant a temporary password of at '
+          'least 8 characters. They can sign in with it right away.');
       return;
     }
     setState(() {
@@ -102,7 +151,7 @@ class _AttendantAccountsScreenState extends State<AttendantAccountsScreen> {
       _email.clear();
       _password.clear();
       if (!mounted) return;
-      showMessage(context, 'Attendant account created for $email.');
+      showSuccess(context, 'Attendant account created for $email.');
       await _load();
     } catch (e) {
       if (!mounted) return;
@@ -123,48 +172,47 @@ class _AttendantAccountsScreenState extends State<AttendantAccountsScreen> {
             'create here. They cannot create their own accounts.'),
         const SizedBox(height: 16),
         ShopCard(
-          child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('New attendant', style: textTheme.titleMedium),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _name,
-                  enabled: !_busy,
-                  keyboardType: TextInputType.name,
-                  decoration: const InputDecoration(
-                    labelText: 'Full name',
-                    prefixIcon: Icon(Icons.person_outline),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _email,
-                  enabled: !_busy,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Email',
-                    prefixIcon: Icon(Icons.email_outlined),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _password,
-                  enabled: !_busy,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Temporary password',
-                    prefixIcon: Icon(Icons.lock_outline),
-                    helperText: 'At least 8 characters',
-                  ),
-                ),
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: _busy ? null : _create,
-                  icon: const Icon(Icons.person_add_outlined),
-                  label: Text(_busy ? 'Creating…' : 'Create attendant'),
-                ),
-              ]),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('New attendant', style: textTheme.titleMedium),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _name,
+              enabled: !_busy,
+              keyboardType: TextInputType.name,
+              decoration: const InputDecoration(
+                labelText: 'Full name',
+                prefixIcon: Icon(Icons.person_outline),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _email,
+              enabled: !_busy,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(
+                labelText: 'Email',
+                prefixIcon: Icon(Icons.email_outlined),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _password,
+              enabled: !_busy,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Temporary password',
+                prefixIcon: Icon(Icons.lock_outline),
+                helperText: 'At least 8 characters',
+              ),
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: _busy ? null : _create,
+              icon: const Icon(Icons.person_add_outlined),
+              label: Text(_busy ? 'Creating…' : 'Create attendant'),
+            ),
+          ]),
         ),
         if (_error != null) ...[
           const SizedBox(height: 8),
@@ -186,10 +234,130 @@ class _AttendantAccountsScreenState extends State<AttendantAccountsScreen> {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.person_outline),
                 title: Text((a['displayName'] as String?) ?? 'Attendant'),
-                subtitle: Text(a['email'] as String? ?? ''),
+                subtitle: Text(a['status'] == 'suspended'
+                    ? '${a['email'] ?? ''} · Suspended'
+                    : a['email'] as String? ?? ''),
+                trailing: IconButton(
+                  tooltip: 'Edit attendant',
+                  onPressed: _busy ? null : () => _editAttendant(a),
+                  icon: const Icon(Icons.edit_outlined),
+                ),
               ),
             ),
       ]),
     );
   }
+}
+
+/// Owner edit form for one attendant. Leave the password blank to keep
+/// the current one; changing email or password updates the Neon Auth
+/// login server-side (the new password is hashed by Neon Auth, never
+/// stored by the Function).
+class _EditAttendantDialog extends StatefulWidget {
+  final Map<String, dynamic> attendant;
+  const _EditAttendantDialog({required this.attendant});
+
+  @override
+  State<_EditAttendantDialog> createState() => _EditAttendantDialogState();
+}
+
+class _EditAttendantDialogState extends State<_EditAttendantDialog> {
+  late final TextEditingController _name = TextEditingController(
+      text: (widget.attendant['displayName'] as String?) ?? '');
+  late final TextEditingController _email =
+      TextEditingController(text: (widget.attendant['email'] as String?) ?? '');
+  final _password = TextEditingController();
+  late String _status =
+      widget.attendant['status'] == 'suspended' ? 'suspended' : 'active';
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final name = _name.text.trim();
+    final email = _email.text.trim();
+    final password = _password.text;
+    if (name.isEmpty || !email.contains('@')) {
+      setState(() => _error = 'Enter a name and a valid email.');
+      return;
+    }
+    if (password.isNotEmpty && password.length < 8) {
+      setState(() => _error = 'New password must be at least 8 characters, '
+          'or leave it blank to keep the current one.');
+      return;
+    }
+    Navigator.pop(context, <String, String>{
+      'displayName': name,
+      'email': email,
+      'password': password,
+      'status': _status,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Edit attendant'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(
+              controller: _name,
+              keyboardType: TextInputType.name,
+              decoration: const InputDecoration(
+                labelText: 'Full name',
+                prefixIcon: Icon(Icons.person_outline),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _email,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(
+                labelText: 'Email (sign-in)',
+                prefixIcon: Icon(Icons.email_outlined),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _password,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'New password (blank = unchanged)',
+                prefixIcon: Icon(Icons.lock_outline),
+                helperText: 'At least 8 characters when changing it',
+              ),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _status,
+              decoration: const InputDecoration(
+                labelText: 'Status',
+                prefixIcon: Icon(Icons.badge_outlined),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'active', child: Text('Active')),
+                DropdownMenuItem(value: 'suspended', child: Text('Suspended')),
+              ],
+              onChanged: (value) {
+                if (value != null) setState(() => _status = value);
+              },
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(_error!, style: const TextStyle(color: DukenyiColors.error)),
+            ],
+          ]),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(onPressed: _save, child: const Text('Save')),
+        ],
+      );
 }

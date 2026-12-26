@@ -24,6 +24,11 @@ class NeonSessionStore {
     final cookie = api.cookie;
     if (cookie != null && cookie.isNotEmpty) {
       await prefs.setString(_cookieKey, cookie);
+    } else {
+      // Never keep a previous identity's persisted cookie when the new
+      // session has none (e.g. cookie capture failed): restoring it
+      // after a role switch would resurrect the wrong session.
+      await prefs.remove(_cookieKey);
     }
     await prefs.setString(_profileKey, jsonEncode(session.toJson()));
   }
@@ -38,8 +43,7 @@ class NeonSessionStore {
     final raw = prefs.getString(_profileKey);
     if (raw != null) {
       try {
-        cached = NeonSession.fromJson(
-            jsonDecode(raw) as Map<String, dynamic>);
+        cached = NeonSession.fromJson(jsonDecode(raw) as Map<String, dynamic>);
       } catch (_) {
         cached = null;
       }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -12,6 +13,13 @@ class NeonApiException implements Exception {
   final int statusCode;
   final String message;
   const NeonApiException(this.statusCode, this.message);
+
+  /// No usable server response (transport error / timeout, status 0) or a
+  /// gateway-style failure while Neon wakes from a cold start. Retrying
+  /// the same credentials in place is safe and usually succeeds; the
+  /// caller should say so instead of blaming the password.
+  bool get isTransient => statusCode == 0 || statusCode >= 500;
+
   @override
   String toString() => 'NeonApiException($statusCode): $message';
 }
@@ -72,7 +80,7 @@ class NeonSession {
 class NeonApi {
   NeonApi() : _client = createHttpClient(credentialed: true);
 
-  final http.Client _client;
+  http.Client _client;
   String? cookie;
   void Function(String cookie)? onCookieChanged;
 
@@ -81,14 +89,48 @@ class NeonApi {
   Uri _authUri(String path) => Uri.parse('${NeonConfig.authBaseUrl}$path');
   Uri _apiUri(String path) => Uri.parse('${NeonConfig.apiBaseUrl}$path');
 
+  /// Drops the pooled HTTP client. After a socket/timeout failure the
+  /// pool can hand the *next* request a dead connection, which made a
+  /// failed sign-in poison the following attempts until an app restart;
+  /// a fresh client starts with no pooled connections.
+  void _resetClient() {
+    try {
+      _client.close();
+    } catch (_) {}
+    _client = createHttpClient(credentialed: true);
+  }
+
+  /// Captures the session cookie from a successful response only.
+  ///
+  /// Multiple Set-Cookie headers arrive comma-joined (attributes such
+  /// as Expires also contain commas, so pairs are matched as
+  /// `name=value` segments instead of splitting blindly). The
+  /// `session_token` pair wins; an empty token value is a deletion
+  /// (sign-out) and clears the stored cookie. Error responses never
+  /// capture: a failed sign-in must not leave a stale or half-set
+  /// cookie behind for the next attempt.
   void _captureCookie(http.Response response) {
+    if (response.statusCode < 200 || response.statusCode >= 300) return;
     final header = response.headers['set-cookie'];
     if (header == null || header.isEmpty) return;
-    final match = RegExp(
-      r'(__Secure-neon-auth\.session_token=[^;,]+|[^=;,]*session[^=;,]*=[^;,]+)',
-    ).firstMatch(header);
-    final next = match?.group(1);
-    if (next != null && next.isNotEmpty && next != cookie) {
+    String? tokenPair;
+    String? fallback;
+    for (final match in RegExp(r'([^=;,]+)=([^;,]*)').allMatches(header)) {
+      final name = match.group(1)!.trim();
+      final value = match.group(2)!;
+      if (name.contains('session_token')) {
+        tokenPair = value.isEmpty ? '' : '$name=$value';
+      } else if (name.contains('session') && value.isNotEmpty) {
+        fallback ??= '$name=$value';
+      }
+    }
+    final next = tokenPair ?? fallback;
+    if (next == null) return;
+    if (next.isEmpty) {
+      cookie = null;
+      return;
+    }
+    if (next != cookie) {
       cookie = next;
       onCookieChanged?.call(next);
     }
@@ -102,11 +144,35 @@ class NeonApi {
     };
   }
 
+  /// Sends one request, optionally retrying transient failures.
+  ///
+  /// Neon computes cold-start (any 502/503/504, or a connect that times
+  /// out while the instance wakes). Sign-in/token/profile GETs pass
+  /// [retryTransient] so a cold start resolves inside the same attempt
+  /// instead of surfacing as "cannot reach Neon" and needing a restart.
+  /// Writes keep the default no-retry (their callers already have
+  /// retry paths, and the sync service treats failures as retryable).
   Future<http.Response> _send(
-      Future<http.Response> Function(http.Client) send) async {
-    final response = await send(_client).timeout(_timeout);
-    _captureCookie(response);
-    return response;
+    Future<http.Response> Function(http.Client) send, {
+    bool retryTransient = false,
+  }) async {
+    final attempts = retryTransient ? 3 : 1;
+    for (var attempt = 0; attempt < attempts; attempt++) {
+      try {
+        final response = await send(_client).timeout(_timeout);
+        _captureCookie(response);
+        final gatewayWake = response.statusCode == 502 ||
+            response.statusCode == 503 ||
+            response.statusCode == 504;
+        if (!gatewayWake || attempt == attempts - 1) return response;
+      } catch (e) {
+        if (attempt == attempts - 1) rethrow;
+        _resetClient();
+      }
+      await Future<void>.delayed(
+          Duration(milliseconds: attempt == 0 ? 600 : 1500));
+    }
+    throw StateError('unreachable');
   }
 
   Map<String, dynamic> _decode(http.Response response) {
@@ -142,77 +208,81 @@ class NeonApi {
   Future<bool> health() async {
     if (!NeonConfig.isConfigured) return false;
     try {
-      final response = await _send((client) => client.get(_apiUri('/health')));
+      final response = await _send(
+        (client) => client.get(_apiUri('/health')),
+        retryTransient: true,
+      );
       return response.statusCode == 200 && _decode(response)['ok'] == true;
     } catch (_) {
       return false;
     }
   }
 
-  /// Creates an account directly with Neon Auth. Returns `{token, user}`.
-  /// Prefer [registerOwner] for owner accounts: it is allowlist-gated
-  /// server-side by the Function.
-  Future<Map<String, dynamic>> signUp(
-      String name, String email, String password) async {
-    final response = await _send((client) => client.post(
-          _authUri('/sign-up/email'),
-          headers: _headers(json: true),
-          body:
-              jsonEncode({'name': name, 'email': email, 'password': password}),
-        ));
-    return _ok(response);
-  }
-
   /// Signs in with email/password and captures the session cookie.
   /// Returns the decoded `{token, user}` body.
+  ///
+  /// Any cookie from a previous identity is dropped *before* the
+  /// request and again on failure: presenting the previous user's
+  /// (attendant's) session cookie on a new sign-in, or keeping a
+  /// cookie captured from a failed attempt, made the next correct
+  /// attempt mint a token for the wrong/stale session (or none) until
+  /// the app was restarted and the in-memory cookie was gone.
   Future<Map<String, dynamic>> signIn(String email, String password) async {
-    final response = await _send((client) => client.post(
+    cookie = null;
+    try {
+      final response = await _send(
+        (client) => client.post(
           _authUri('/sign-in/email'),
           headers: _headers(json: true),
           body: jsonEncode({'email': email, 'password': password}),
-        ));
-    return _ok(response);
+        ),
+        retryTransient: true,
+      );
+      return _ok(response);
+    } catch (_) {
+      cookie = null;
+      rethrow;
+    }
   }
 
   /// Ends the current Neon Auth session (best effort) and drops the cookie.
   Future<void> signOut() async {
     try {
-      await _send((client) => client.post(
-            _authUri('/sign-out'),
-            headers: _headers(json: true),
-            body: '{}',
-          ));
+      await _send(
+        (client) => client.post(
+          _authUri('/sign-out'),
+          headers: _headers(json: true),
+          body: '{}',
+        ),
+        retryTransient: true,
+      );
     } catch (_) {
       // Local sign-out proceeds regardless of network state.
     } finally {
+      // Always drop the in-memory cookie (and reset the pooled client,
+      // whose connection may be the reason sign-out failed) so the next
+      // identity starts from a clean slate without an app restart.
       cookie = null;
+      _resetClient();
     }
   }
 
   /// Mints a short-lived JWT for the signed-in session (`GET /token`).
   Future<String> fetchToken() async {
     final response = await _send(
-        (client) => client.get(_authUri('/token'), headers: _headers()));
+      (client) => client.get(_authUri('/token'), headers: _headers()),
+      retryTransient: true,
+    );
     final token = _ok(response)['token'];
     if (token is String && token.isNotEmpty) return token;
     throw const NeonApiException(0, 'token missing from response');
   }
 
-  /// Registers a new shop-owner account through the Function. The
-  /// Function only permits development-allowlisted emails
-  /// (`OWNER_ALLOWLIST`), creates the Neon Auth user server-side, and
-  /// assigns the owner role + a new shop_id. Returns
-  /// `{userId, email, role, shopId}`; call [signIn] afterwards.
-  Future<Map<String, dynamic>> registerOwner(
-      String name, String email, String password) async {
-    final response = await _send((client) => client.post(
-          _apiUri('/auth/register-owner'),
-          headers: _headers(json: true),
-          body:
-              jsonEncode({'name': name, 'email': email, 'password': password}),
-        ));
-    return _ok(response);
-  }
+  // There is deliberately no owner self-registration client: owner
+  // accounts are created by the platform admin only (see
+  // [adminCreateUser]); the server rejects unauthenticated/non-admin
+  // attempts. Attendant accounts are created by their shop owner (see
+  // [createAttendant]).
 
   /// Creates an attendant account in the signed-in owner's shop.
   /// Requires a JWT whose profile role is owner (enforced server-side).
@@ -242,9 +312,40 @@ class NeonApi {
 
   /// Fetches the app profile (role, shop) for a JWT minted by [fetchToken].
   Future<Map<String, dynamic>> getProfile(String token) async {
-    final response = await _send((client) => client.get(
-          _apiUri('/profile'),
-          headers: _headers(bearer: token),
+    final response = await _send(
+      (client) => client.get(
+        _apiUri('/profile'),
+        headers: _headers(bearer: token),
+      ),
+      // The Function + Postgres cold-start path: retrying here keeps a
+      // waking database from surfacing as a failed sign-in.
+      retryTransient: true,
+    );
+    return _ok(response);
+  }
+
+  /// Updates an attendant in the signed-in owner's shop: display name,
+  /// login email, password (blank/null keeps the current one) and
+  /// status ('active'/'suspended'). Requires an owner JWT (enforced
+  /// server-side); email/password changes are applied by Neon Auth
+  /// server-side -- the password is never stored by the Function.
+  Future<Map<String, dynamic>> updateAttendant(
+    String token,
+    String userId, {
+    String? displayName,
+    String? email,
+    String? password,
+    String? status,
+  }) async {
+    final response = await _send((client) => client.patch(
+          _apiUri('/attendants/$userId'),
+          headers: _headers(json: true, bearer: token),
+          body: jsonEncode({
+            if (displayName != null) 'displayName': displayName,
+            if (email != null) 'email': email,
+            if (password != null && password.isNotEmpty) 'password': password,
+            if (status != null) 'status': status,
+          }),
         ));
     return _ok(response);
   }
@@ -360,10 +461,7 @@ class NeonApi {
           headers: _headers(json: true, bearer: token),
           body: jsonEncode({
             'shopId': shopId,
-            if (useGzip)
-              'dataGzip': compressed['payload']
-            else
-              'data': data,
+            if (useGzip) 'dataGzip': compressed['payload'] else 'data': data,
             if (versionId != null) 'versionId': versionId,
             if (dataHash != null) 'dataHash': dataHash,
             if (deviceId != null) 'deviceId': deviceId,

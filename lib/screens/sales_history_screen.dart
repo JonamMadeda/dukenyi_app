@@ -778,10 +778,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
         showMessage(context, error.message.toString());
         return;
       }
-      final saved = await persistChanges(context, widget.store);
-      if (saved && mounted) {
-        showMessage(context, 'Sale voided and stock restored.');
-      }
+      await persistChanges(context, widget.store,
+          successMessage: 'Sale voided and stock restored.');
     }
   }
 
@@ -930,8 +928,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       showMessage(context, error.message.toString());
       return;
     }
-    final saved = await persistChanges(context, widget.store);
-    if (saved && mounted) showMessage(context, 'Return recorded.');
+    await persistChanges(context, widget.store,
+        successMessage: 'Return recorded.');
   }
 }
 

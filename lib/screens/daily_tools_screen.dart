@@ -102,10 +102,13 @@ class _RestockChecklistScreenState extends State<RestockChecklistScreen> {
       orderRecorded = true;
     }
     setState(() => busy = true);
+    // No successMessage here: on save this screen pops, and the Shop
+    // Tools hub shows the confirmation from its own context instead
+    // (which also covers a later successful Retry save).
     final saved = await persistChanges(context, widget.store);
     if (!mounted) return;
     setState(() => busy = false);
-    if (saved) Navigator.of(context).pop();
+    if (saved) Navigator.of(context).pop(true);
   }
 
   @override
@@ -204,10 +207,16 @@ class StockCountScreen extends StatefulWidget {
   State<StockCountScreen> createState() => _StockCountScreenState();
 }
 
+enum _CountFilter { all, low, out, selected }
+
 class _StockCountScreenState extends State<StockCountScreen> {
   late List<Product> products;
   final counts = <String, TextEditingController>{};
   final selected = <String>{};
+  final _searchController = TextEditingController();
+  String _query = '';
+  String? _category;
+  _CountFilter _filter = _CountFilter.all;
   bool recorded = false;
   bool busy = false;
   bool syncing = false;
@@ -237,12 +246,11 @@ class _StockCountScreenState extends State<StockCountScreen> {
       final status = await sync.syncNow();
       if (!mounted) return;
       _loadProducts();
-      showMessage(
-        context,
-        status.isSynced
-            ? 'Stock synced with cloud.'
-            : (status.message ?? 'Could not reach cloud sync.'),
-      );
+      if (status.isSynced) {
+        showSuccess(context, 'Stock synced with cloud.');
+      } else {
+        showMessage(context, status.message ?? 'Could not reach cloud sync.');
+      }
     } finally {
       if (mounted) setState(() => syncing = false);
     }
@@ -250,11 +258,36 @@ class _StockCountScreenState extends State<StockCountScreen> {
 
   @override
   void dispose() {
+    _searchController.dispose();
     for (final c in counts.values) {
       c.dispose();
     }
     super.dispose();
   }
+
+  /// Name, SKU, barcode and category are all searchable identifiers.
+  bool _matchesQuery(Product p) {
+    if (_query.isEmpty) return true;
+    final q = _query.toLowerCase();
+    return p.name.toLowerCase().contains(q) ||
+        (p.sku?.toLowerCase().contains(q) ?? false) ||
+        (p.barcode?.toLowerCase().contains(q) ?? false) ||
+        (p.category?.toLowerCase().contains(q) ?? false);
+  }
+
+  List<Product> _visibleProducts(String? activeCategory) => products.where((p) {
+        if (!_matchesQuery(p)) return false;
+        if (activeCategory != null && p.category?.trim() != activeCategory) {
+          return false;
+        }
+        return switch (_filter) {
+          _CountFilter.all => true,
+          _CountFilter.low => p.quantity > 0 && p.isLowStock,
+          _CountFilter.out => p.quantity == 0,
+          _CountFilter.selected => selected.contains(p.id),
+        };
+      }).toList()
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 
   Future<void> save() async {
     if (busy) return;
@@ -276,105 +309,190 @@ class _StockCountScreenState extends State<StockCountScreen> {
       }
     }
     setState(() => busy = true);
+    // No successMessage here: on save this screen pops, and the Shop
+    // Tools hub shows the confirmation from its own context instead
+    // (which also covers a later successful Retry save).
     final saved = await persistChanges(context, widget.store);
     if (!mounted) return;
     setState(() => busy = false);
-    if (saved) Navigator.of(context).pop();
+    if (saved) Navigator.of(context).pop(true);
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Stock count')),
-        body: ListView(padding: const EdgeInsets.all(16), children: [
-          const Text(
-              'Select the products you physically counted. Saving updates their stock quantities.'),
-          if (widget.syncService != null) ...[
-            const SizedBox(height: 12),
-            ShopCard(
-              child: Row(
-                children: [
-                  const Icon(Icons.sync, size: 20),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      widget.syncService!.status.lastPushAt == null
-                          ? 'Sync before counting stock so offline sales from other devices are included.'
-                          : 'Last synced ${dateLabel(widget.syncService!.status.lastPushAt!.toLocal())}. Sync before counting if other devices sold offline.',
-                      style: Theme.of(context).textTheme.bodySmall,
+  Widget build(BuildContext context) {
+    final categories = <String>{
+      for (final p in products)
+        if (p.category != null && p.category!.trim().isNotEmpty)
+          p.category!.trim(),
+    }.toList()
+      ..sort();
+    final activeCategory =
+        _category != null && categories.contains(_category) ? _category : null;
+    final visible = _visibleProducts(activeCategory);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Stock count')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        const Text(
+            'Select the products you physically counted. Saving updates their stock quantities.'),
+        if (widget.syncService != null) ...[
+          const SizedBox(height: 12),
+          ShopCard(
+            child: Row(
+              children: [
+                const Icon(Icons.sync, size: 20),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    widget.syncService!.status.lastPushAt == null
+                        ? 'Sync before counting stock so offline sales from other devices are included.'
+                        : 'Last synced ${dateLabel(widget.syncService!.status.lastPushAt!.toLocal())}. Sync before counting if other devices sold offline.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                TextButton(
+                  onPressed: (syncing || recorded) ? null : _syncBeforeCount,
+                  child: Text(syncing ? 'Syncing…' : 'Sync'),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        if (products.isNotEmpty) ...[
+          TextField(
+            controller: _searchController,
+            enabled: !recorded,
+            onChanged: (value) => setState(() => _query = value.trim()),
+            decoration: InputDecoration(
+              hintText: 'Search name, SKU or barcode',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: _query.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      onPressed: () => setState(() {
+                        _searchController.clear();
+                        _query = '';
+                      }),
+                      icon: const Icon(Icons.close),
                     ),
-                  ),
-                  TextButton(
-                    onPressed: (syncing || recorded) ? null : _syncBeforeCount,
-                    child: Text(syncing ? 'Syncing…' : 'Sync'),
-                  ),
-                ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (categories.isNotEmpty)
+            DropdownButtonFormField<String?>(
+              initialValue: activeCategory,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Category',
+                prefixIcon: Icon(Icons.sell_outlined),
+              ),
+              items: [
+                const DropdownMenuItem<String?>(
+                    value: null, child: Text('All categories')),
+                for (final c in categories)
+                  DropdownMenuItem<String?>(value: c, child: Text(c)),
+              ],
+              onChanged: recorded
+                  ? null
+                  : (value) => setState(() => _category = value),
+            ),
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, children: [
+            for (final entry in [
+              (_CountFilter.all, 'All'),
+              (_CountFilter.low, 'Low stock'),
+              (_CountFilter.out, 'Out of stock'),
+              (_CountFilter.selected, 'Selected only'),
+            ])
+              ChoiceChip(
+                label: Text(entry.$2),
+                selected: _filter == entry.$1,
+                onSelected:
+                    recorded ? null : (_) => setState(() => _filter = entry.$1),
+              ),
+          ]),
+          const SizedBox(height: 8),
+          Text(
+            '${visible.length} of ${products.length} products shown · '
+            '${selected.length} selected',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (products.isEmpty)
+          const EmptyState('Add products before counting stock.')
+        else if (visible.isEmpty)
+          const EmptyState('No products match your search or filters.'),
+        for (final p in visible)
+          ShopCard(
+              child: Column(children: [
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: selected.contains(p.id),
+              onChanged: recorded
+                  ? null
+                  : (v) => setState(() {
+                        if (v == true) {
+                          selected.add(p.id);
+                        } else {
+                          selected.remove(p.id);
+                        }
+                      }),
+              title: Text(p.name),
+              subtitle: Text(
+                'Expected ${p.quantity}'
+                '${p.sku == null ? '' : ' · SKU ${p.sku}'}'
+                '${p.category == null ? '' : ' · ${p.category}'}',
               ),
             ),
-          ],
-          const SizedBox(height: 12),
-          if (products.isEmpty)
-            const EmptyState('Add products before counting stock.'),
-          for (final p in products)
-            ShopCard(
-                child: Column(children: [
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: selected.contains(p.id),
-                onChanged: recorded
-                    ? null
-                    : (v) => setState(() {
-                          if (v == true) {
-                            selected.add(p.id);
-                          } else {
-                            selected.remove(p.id);
-                          }
-                        }),
-                title: Text(p.name),
-                subtitle: Text('Expected ${p.quantity}'),
-              ),
-              TextField(
-                controller: counts[p.id],
-                enabled: !recorded && selected.contains(p.id),
-                keyboardType: TextInputType.number,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                    labelText: 'Counted quantity',
-                    helperText: selected.contains(p.id) &&
-                            int.tryParse(counts[p.id]!.text) != null
-                        ? 'Difference ${_signed(int.parse(counts[p.id]!.text) - p.quantity)}'
-                        : null),
-              ),
-            ])),
-          const SizedBox(height: 16),
-          Text('Past counts', style: Theme.of(context).textTheme.titleLarge),
-          if (widget.store.stockCounts.isEmpty)
-            const EmptyState('No counts recorded yet.'),
-          for (final c in widget.store.stockCounts)
-            ShopCard(
-                child: ExpansionTile(
-              title: Text(_day(c.date)),
-              subtitle: Text('${c.lines.length} products · ${c.actorRole}'),
-              children: [
-                for (final l in c.lines)
-                  ListTile(
-                      title: Text(l.productName),
-                      subtitle: Text(
-                          'Expected ${l.expected} · counted ${l.actual} · ${_signed(l.difference)}')),
-              ],
-            )),
-        ]),
-        bottomNavigationBar: products.isEmpty
-            ? null
-            : SafeArea(
-                child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: FilledButton(
-                      onPressed: busy ? null : save,
-                      child:
-                          Text(recorded ? 'Retry saving' : 'Save stock count'),
-                    )),
-              ),
-      );
+            TextField(
+              controller: counts[p.id],
+              enabled: !recorded && selected.contains(p.id),
+              keyboardType: TextInputType.number,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                  labelText: 'Counted quantity',
+                  helperText: selected.contains(p.id) &&
+                          int.tryParse(counts[p.id]!.text) != null
+                      ? 'Difference ${_signed(int.parse(counts[p.id]!.text) - p.quantity)}'
+                      : null),
+            ),
+          ])),
+        const SizedBox(height: 16),
+        Text('Past counts', style: Theme.of(context).textTheme.titleLarge),
+        if (widget.store.stockCounts.isEmpty)
+          const EmptyState('No counts recorded yet.'),
+        for (final c in widget.store.stockCounts)
+          ShopCard(
+              child: ExpansionTile(
+            title: Text(_day(c.date)),
+            subtitle: Text('${c.lines.length} products · ${c.actorRole}'),
+            children: [
+              for (final l in c.lines)
+                ListTile(
+                    title: Text(l.productName),
+                    subtitle: Text(
+                        'Expected ${l.expected} · counted ${l.actual} · ${_signed(l.difference)}')),
+            ],
+          )),
+      ]),
+      bottomNavigationBar: products.isEmpty
+          ? null
+          : SafeArea(
+              child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: FilledButton(
+                    onPressed: busy ? null : save,
+                    child: Text(recorded
+                        ? 'Retry saving'
+                        : selected.isEmpty
+                            ? 'Save stock count'
+                            : 'Save stock count (${selected.length} selected)'),
+                  )),
+            ),
+    );
+  }
 }
 
 class DailyClosingScreen extends StatefulWidget {
@@ -458,10 +576,13 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> {
       recorded = true;
     }
     setState(() => busy = true);
+    // No successMessage here: on save this screen pops, and the Shop
+    // Tools hub shows the confirmation from its own context instead
+    // (which also covers a later successful Retry save).
     final saved = await persistChanges(context, widget.store);
     if (!mounted) return;
     setState(() => busy = false);
-    if (saved) Navigator.of(context).pop();
+    if (saved) Navigator.of(context).pop(true);
   }
 
   @override
@@ -680,7 +801,7 @@ class _BackupScreenState extends State<BackupScreen> {
     try {
       await persistent.createLocalBackup(reason: 'manual');
       await _load();
-      if (mounted) showMessage(context, 'Backup saved on this phone.');
+      if (mounted) showSuccess(context, 'Backup saved on this phone.');
     } catch (_) {
       if (mounted) showMessage(context, 'Could not save the phone backup.');
     } finally {
@@ -697,11 +818,11 @@ class _BackupScreenState extends State<BackupScreen> {
           await sync.syncNow(forceSnapshot: true, manualSnapshot: true);
       await _load();
       if (!mounted) return;
-      showMessage(
-          context,
-          status.isSynced
-              ? 'Cloud backup is up to date.'
-              : (status.message ?? 'Cloud backup is waiting.'));
+      if (status.isSynced) {
+        showSuccess(context, 'Cloud backup is up to date.');
+      } else {
+        showMessage(context, status.message ?? 'Cloud backup is waiting.');
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -717,7 +838,7 @@ class _BackupScreenState extends State<BackupScreen> {
           bytes: utf8.encode(salesLedgerCsv(widget.store.exportSnapshot())),
           mimeType: 'text/csv');
       if (mounted && file != null) {
-        showMessage(context, 'Sales spreadsheet saved.');
+        showSuccess(context, 'Sales spreadsheet saved.');
       }
     } catch (_) {
       if (mounted) showMessage(context, 'Could not save the spreadsheet.');
@@ -736,7 +857,7 @@ class _BackupScreenState extends State<BackupScreen> {
           bytes: utf8.encode(expensesCsv(widget.store.exportSnapshot())),
           mimeType: 'text/csv');
       if (mounted && file != null) {
-        showMessage(context, 'Expenses spreadsheet saved.');
+        showSuccess(context, 'Expenses spreadsheet saved.');
       }
     } catch (_) {
       if (mounted) showMessage(context, 'Could not save the spreadsheet.');
@@ -747,74 +868,90 @@ class _BackupScreenState extends State<BackupScreen> {
 
   Future<String?> _promptExportPassphrase() async {
     final controller = TextEditingController();
-    try {
-      return await showDialog<String?>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Protect exported file?'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Optional: enter a passphrase to lock this file with AES '
-                'encryption, or leave blank to export an unlocked file.',
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Passphrase (optional)',
+    // Dispose only after the dialog route has finished leaving the
+    // tree (see stock_screen edit()): the popped future completes
+    // before the exit animation, while the field is still mounted.
+    ModalRoute<dynamic>? dialogRoute;
+    final result = await showDialog<String?>(
+      context: context,
+      builder: (dialogContext) => Builder(
+        builder: (innerContext) {
+          dialogRoute ??= ModalRoute.of(innerContext);
+          return AlertDialog(
+            title: const Text('Protect exported file?'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Optional: enter a passphrase to lock this file with AES '
+                  'encryption, or leave blank to export an unlocked file.',
                 ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: controller,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Passphrase (optional)',
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, null),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, controller.text),
+                child: const Text('Continue'),
               ),
             ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, null),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, controller.text),
-              child: const Text('Continue'),
-            ),
-          ],
-        ),
-      );
-    } finally {
-      controller.dispose();
-    }
+          );
+        },
+      ),
+    );
+    await dialogRoute?.completed;
+    controller.dispose();
+    return result;
   }
 
   Future<String?> _promptRestorePassphrase() async {
     final controller = TextEditingController();
-    try {
-      return await showDialog<String?>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Enter backup passphrase'),
-          content: TextField(
-            controller: controller,
-            obscureText: true,
-            autofocus: true,
-            decoration: const InputDecoration(labelText: 'Passphrase'),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, null),
-              child: const Text('Cancel'),
+    // Dispose only after the dialog route has finished leaving the
+    // tree (see stock_screen edit()): the popped future completes
+    // before the exit animation, while the field is still mounted.
+    ModalRoute<dynamic>? dialogRoute;
+    final result = await showDialog<String?>(
+      context: context,
+      builder: (dialogContext) => Builder(
+        builder: (innerContext) {
+          dialogRoute ??= ModalRoute.of(innerContext);
+          return AlertDialog(
+            title: const Text('Enter backup passphrase'),
+            content: TextField(
+              controller: controller,
+              obscureText: true,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: 'Passphrase'),
             ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, controller.text),
-              child: const Text('Unlock'),
-            ),
-          ],
-        ),
-      );
-    } finally {
-      controller.dispose();
-    }
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, null),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, controller.text),
+                child: const Text('Unlock'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    await dialogRoute?.completed;
+    controller.dispose();
+    return result;
   }
 
   Future<void> exportAllData() async {
@@ -845,7 +982,7 @@ class _BackupScreenState extends State<BackupScreen> {
         await _load();
       }
       if (mounted && file != null) {
-        showMessage(context, 'Complete data archive saved.');
+        showSuccess(context, 'Complete data archive saved.');
       }
     } catch (_) {
       if (mounted) showMessage(context, 'Could not export the data archive.');
@@ -909,7 +1046,7 @@ class _BackupScreenState extends State<BackupScreen> {
         await BackupStatusStore.recordExport(DateTime.now());
         await _load();
       }
-      if (mounted && file != null) showMessage(context, 'Backup saved.');
+      if (mounted && file != null) showSuccess(context, 'Backup saved.');
     } catch (_) {
       if (mounted) showMessage(context, 'Could not save the backup.');
     } finally {
@@ -932,7 +1069,7 @@ class _BackupScreenState extends State<BackupScreen> {
       await persistent.restoreLocalBackup(backup.key);
       await _publishRestored();
       await _load();
-      if (mounted) showMessage(context, 'Shop records restored.');
+      if (mounted) showSuccess(context, 'Shop records restored.');
     } catch (_) {
       if (mounted) showMessage(context, 'Could not restore that backup.');
     } finally {
@@ -955,7 +1092,7 @@ class _BackupScreenState extends State<BackupScreen> {
     try {
       await sync.restoreCloudVersion(version.id);
       await _load();
-      if (mounted) showMessage(context, 'Shop records restored from cloud.');
+      if (mounted) showSuccess(context, 'Shop records restored from cloud.');
     } on FormatException catch (e) {
       if (mounted) showMessage(context, e.message);
     } catch (_) {
@@ -1012,11 +1149,17 @@ class _BackupScreenState extends State<BackupScreen> {
       await _persistent?.createLocalBackup(reason: 'pre-restore');
       if (!mounted) return;
       widget.store.restoreSnapshot(snapshot);
-      final saved = await persistChanges(context, widget.store);
+      // The records are restored as soon as the local save lands; the
+      // cloud publish below is best-effort follow-up, so confirming
+      // here (retry-safe) does not wait for it.
+      final saved = await persistChanges(
+        context,
+        widget.store,
+        successMessage: 'Shop records restored.',
+      );
       if (mounted && saved) {
         await _publishRestored();
         await _load();
-        if (mounted) showMessage(context, 'Shop records restored.');
       }
     } on FormatException catch (e) {
       if (mounted) showMessage(context, e.message);

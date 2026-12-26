@@ -23,6 +23,7 @@ enum ShopEventType {
   expenseCreated,
   expenseVoided,
   productUpserted,
+  productDeleted,
   stockAdjusted,
   closingRecorded,
   countRecorded,

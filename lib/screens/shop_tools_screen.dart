@@ -29,8 +29,19 @@ class ShopToolsScreen extends StatelessWidget {
     this.showAttendantTools = false,
   });
 
-  void _push(BuildContext context, Widget page) {
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+  /// Pushes a tool page; when it pops with `true` (it saved something),
+  /// confirm with a success toast from this still-mounted context — the
+  /// tool page itself is gone by then, so it cannot show one reliably.
+  Future<void> _push(
+    BuildContext context,
+    Widget page, {
+    String? successMessage,
+  }) async {
+    final saved = await Navigator.of(context)
+        .push(MaterialPageRoute<bool>(builder: (_) => page));
+    if (saved == true && successMessage != null && context.mounted) {
+      showSuccess(context, successMessage);
+    }
   }
 
   // Material(transparency) so ListTile ink paints above ShopCard's
@@ -72,7 +83,11 @@ class ShopToolsScreen extends StatelessWidget {
               Icons.inventory_2_outlined,
               'Restock checklist',
               'Plan and record delivered stock',
-              () => _push(context, RestockChecklistScreen(store: store)),
+              () => _push(
+                context,
+                RestockChecklistScreen(store: store),
+                successMessage: 'Purchase order created.',
+              ),
             ),
             _toolTile(
               Icons.fact_check_outlined,
@@ -81,13 +96,18 @@ class ShopToolsScreen extends StatelessWidget {
               () => _push(
                 context,
                 StockCountScreen(store: store, syncService: syncService),
+                successMessage: 'Stock count saved.',
               ),
             ),
             _toolTile(
               Icons.calculate_outlined,
               'Daily closing',
               'Compare cash and M-Pesa collections',
-              () => _push(context, DailyClosingScreen(store: store)),
+              () => _push(
+                context,
+                DailyClosingScreen(store: store),
+                successMessage: 'Daily closing saved.',
+              ),
             ),
             _toolTile(
               Icons.bar_chart,

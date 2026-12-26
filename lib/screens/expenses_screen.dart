@@ -9,11 +9,14 @@ class ExpensesSheet extends StatelessWidget {
   const ExpensesSheet({super.key, required this.store});
 
   Future<void> addExpense(BuildContext context) async {
-    await showModalBottomSheet<void>(
+    final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       builder: (_) => _ExpenseForm(store: store),
     );
+    if (saved == true && context.mounted) {
+      showSuccess(context, 'Expense recorded.');
+    }
   }
 
   Future<void> voidExpense(BuildContext context, String id) async {
@@ -35,7 +38,8 @@ class ExpensesSheet extends StatelessWidget {
     );
     if (confirmed == true && context.mounted) {
       store.voidExpense(id);
-      await persistChanges(context, store);
+      await persistChanges(context, store,
+          successMessage: 'Expense voided.');
     }
   }
 
@@ -160,7 +164,7 @@ class _ExpenseFormState extends State<_ExpenseForm> {
         recorded = true;
       }
       await widget.store.flush();
-      if (mounted) Navigator.pop(context);
+      if (mounted) Navigator.pop(context, true);
     } catch (_) {
       if (mounted) {
         setState(() => error = 'Could not save locally. Please retry.');

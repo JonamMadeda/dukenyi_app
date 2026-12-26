@@ -81,6 +81,10 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
   @override
   void initState() {
     super.initState();
+    // Keep the persisted cookie in step with rotations during a session
+    // (updateCookie is a no-op until a sign-in has marked it active).
+    _neonApi.onCookieChanged =
+        (cookie) => unawaited(NeonSessionStore.updateCookie(cookie));
     if (NeonConfig.isConfigured) {
       _restoreFuture = _restoreSession();
     }
@@ -101,6 +105,10 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
       return session;
     } on NeonApiException catch (e) {
       if (e.statusCode == 401 || e.statusCode == 403 || e.statusCode == 404) {
+        // Clear the in-memory cookie too, not just the stored copy:
+        // otherwise the next sign-in attempt (possibly a different
+        // role) starts by presenting this dead session's cookie.
+        _neonApi.cookie = null;
         await NeonSessionStore.clear();
         return null;
       }

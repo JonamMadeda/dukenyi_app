@@ -296,7 +296,16 @@ class _SaleScreenState extends State<SaleScreen> {
             onAction: widget.syncService == null
                 ? null
                 : () async {
-                    await widget.syncService!.syncNow();
+                    final status = await widget.syncService!.syncNow();
+                    if (!context.mounted) return;
+                    if (status.isSynced) {
+                      showSuccess(context, 'Synced with cloud.');
+                    } else {
+                      showMessage(
+                        context,
+                        status.message ?? 'Could not reach cloud sync.',
+                      );
+                    }
                   },
           ),
         Expanded(

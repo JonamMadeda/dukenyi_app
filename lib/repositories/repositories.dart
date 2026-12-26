@@ -13,6 +13,12 @@ import '../data/shop_snapshot.dart';
 abstract interface class ProductRepository {
   List<Product> get products;
   void saveProduct(Product product);
+
+  /// Deletes a product (owner-only). Throws [ArgumentError] with an
+  /// actionable message when the caller is not the owner or the product
+  /// has linked records (sales, restocks, purchase orders, stock-count
+  /// history) that must stay attributable.
+  void deleteProduct(String id, {UserRole actorRole = UserRole.owner});
   void adjustStock(
     String id,
     int quantity, {

@@ -40,7 +40,7 @@
 | ENV-F | Spreadsheet viewer, text editor, clipboard viewer, ZIP tool | CSV/ZIP/backup-file verification |
 | ENV-G | API client (optional, e.g. curl/Postman) with a valid user JWT | API appendix only |
 
-Owner sign-up during development is restricted to the server allowlist (`OWNER_ALLOWLIST`). Ask the developer to allowlist the test owner email before starting, or have the admin onboard the owner (ADMIN-06). Attendants never self-register: the owner creates them in Shop tools → Attendant accounts.
+There is no owner self sign-up in the app: owner accounts are created by the platform admin only (ADMIN-06; the server rejects unauthenticated/non-admin attempts on `POST /auth/register-owner` and `POST /admin/users`). The `OWNER_ALLOWLIST` env now only marks developer/demo owners. Attendants never self-register: the owner creates them in Shop tools → Attendant accounts.
 
 ## 2. Baseline test data (set up once per test cycle)
 
@@ -48,7 +48,7 @@ Owner sign-up during development is restricted to the server allowlist (`OWNER_A
 
 | Account | Role | Notes |
 |---|---|---|
-| `owner@dukenyi.test` | Owner | Allowlisted for sign-up and demo access |
+| `owner@dukenyi.test` | Owner | Created by the admin; allowlisted for demo access only |
 | `owner2@dukenyi.test` | Owner of a second shop | For cross-shop isolation (AUTH-12, SYNC-11, API-03) |
 | `attendant@dukenyi.test` | Attendant in owner's shop | Created by the owner, not self-registered |
 | `attendant2@dukenyi.test` | Second attendant, same shop | Optional, for multi-attendant sync |
@@ -102,15 +102,15 @@ To return to baseline: restore the phone backup taken after §2.3 (BACKUP-02), o
 
 | ID | Pri | Scenario | Steps | Expected result |
 |---|---|---|---|---|
-| AUTH-01 | P0 | Owner sign-in happy path | 1) Auth screen, Owner segment, Sign in tab 2) Enter valid owner email/password 3) Submit | Routes to Owner UI; Summary tab selected; shop data loads (bootstrap per LAUNCH-03 if fresh) |
-| AUTH-02 | P0 | Owner sign-up, allowlisted | 1) Owner segment, Create account tab 2) Full name, allowlisted email, password ≥ 8 chars, matching confirm 3) Submit | Account created, automatically signed in, fresh empty shop, Owner UI |
-| AUTH-03 | P0 | Owner sign-up, not allowlisted | 1) Create account with a non-allowlisted email 2) Submit | Friendly error: this email is not permitted to create an owner account during development, ask the developer to allowlist it; no account created; stay on auth screen |
-| AUTH-04 | P1 | Sign-up validation | Try each: (a) email without `@` (b) empty password (c) password of 7 chars (d) confirm differs (e) empty name | Respective messages: valid email required; password required; at least 8 characters; passwords do not match; full name required. No network call succeeds with client-side errors |
+| AUTH-01 | P0 | Owner sign-in happy path | 1) Auth screen, Owner segment 2) Enter valid owner email/password 3) Submit | Routes to Owner UI; Summary tab selected (defaults to This month); shop data loads (bootstrap per LAUNCH-03 if fresh) |
+| AUTH-02 | P0 | No owner self sign-up in UI | 1) Auth screen, Owner segment | No "Create account" tab or name/confirm fields offered; helper text says owner accounts are created by a Dukenyi administrator |
+| AUTH-03 | P0 | Owner creation is admin-only (server) | 1) API client: POST /auth/register-owner with no token, then with an attendant/owner JWT, then with an admin JWT 2) ENV-G available | No token → 401; non-admin → 403 `admin_only`, no account created; admin → 201 and the new owner can sign in (see ADMIN-06) |
+| AUTH-04 | P1 | Sign-in validation | Try each: (a) email without `@` (b) empty password | Messages: valid email required; password required. No network call succeeds with client-side errors |
 | AUTH-05 | P1 | Sign-in validation and wrong credentials | 1) Email without `@` 2) Correct email, wrong password 3) Submit both | (a) "Enter a valid email address." (b) "Invalid email or password." (401). Fields stay editable; busy spinner clears |
 | AUTH-06 | P1 | Password visibility toggle | 1) Type a password 2) Tap eye icon on/off | Password obscured/shown toggles; tooltip switches Show/Hide password |
 | AUTH-07 | P0 | Attendant sign-in | 1) Attendant segment 2) Attendant credentials created by owner 3) Submit | Routes to Attendant UI: tabs are Summary, Restock list, Chat only; title "Attendant dashboard" |
 | AUTH-08 | P0 | Attendant has no sign-up path | 1) Select Attendant segment | No "Create account" tab is offered; helper text says attendant accounts are created by the shop owner |
-| AUTH-09 | P1 | Identity/tab switching clears errors | 1) Trigger an error on Owner sign-in 2) Switch to Attendant, then back to Owner, then to Create account | Error text clears on segment/tab change |
+| AUTH-09 | P1 | Identity switching clears errors; role mismatch signs out | 1) Trigger an error on Owner sign-in 2) Switch to Attendant, then back to Owner 3) Submit attendant credentials on the Owner segment | Error clears on segment change; submitting the other identity's credentials ends that session immediately with a "switch segment" message and no stale cookie/profile survives |
 | AUTH-10 | P0 | Suspended account blocked | 1) Admin suspends the attendant (ADMIN-10) 2) Attendant tries to sign in | "This account has been suspended. Contact your shop owner or Dukenyi support."; no session created |
 | AUTH-11 | P0 | Auth user with no profile | 1) Create a bare Neon Auth user with no `app_users` row (developer/admin tooling) 2) Try to sign in | "This account is not linked to a shop yet. Ask the shop owner to create your attendant account." No shop opens |
 | AUTH-12 | P0 | Session restore after app restart | 1) Sign in, kill app, relaunch online | Session restored silently (profile refetched); lands in the correct role UI; no auth screen flash that requires input |
@@ -120,8 +120,9 @@ To return to baseline: restore the phone backup taken after §2.3 (BACKUP-02), o
 | AUTH-16 | P0 | Sign out, clean | 1) Menu → Account → Sign out 2) Confirm | Returns to auth screen; relaunch shows auth screen (session cleared); signing back in restores the same shop |
 | AUTH-17 | P0 | Sign out with unsynced changes | 1) Airplane mode: record a sale (pending event) 2) Account → Sign out 3) Read dialog, Cancel 4) Confirm sign out, sign back in online | Dialog warns the exact number of unsynced changes and that records stay on this phone; Cancel keeps session; after confirm + re-sign-in the sale syncs and reaches cloud/other device; no data loss |
 | AUTH-18 | P1 | Sign out cancel keeps session | 1) Account → Sign out 2) Cancel | Stays signed in on the same screen; nothing changes |
-| AUTH-19 | P1 | Duplicate sign-up email | 1) Create account with an email that already has an account | "Could not create that account. The email may already be registered — try signing in." |
-| AUTH-20 | P2 | Auth screen offline, no session | 1) Airplane mode, fresh install/no session 2) Try sign-in | Friendly connection error ("Could not reach Neon Auth…"); no crash; retry works after reconnecting |
+| AUTH-19 | P1 | Duplicate email on admin onboarding | 1) Admin dashboard → Onboard with an email that already has an account | "That email already has an account."; no duplicate created |
+| AUTH-20 | P2 | Auth screen offline / Neon waking, no session | 1) Airplane mode (or idle Neon), fresh install/no session 2) Try sign-in | Friendly transient message ("Could not reach Neon just now — it may be waking up… tap sign-in again"); no crash; retry in place succeeds once reachable, without restarting the app |
+| AUTH-21 | P0 | Attendant→owner switch after failed login (no restart) | 1) Sign in as attendant, sign out 2) Owner segment, wrong password 3) Correct password | (b) "Invalid email or password." (c) Routes straight to Owner UI without closing/restarting the app |
 
 ## 5. Navigation and role permissions (ROLE)
 

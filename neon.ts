@@ -15,6 +15,11 @@ export default defineConfig({
       env: {
         OWNER_ALLOWLIST: { value: process.env.OWNER_ALLOWLIST, required: true },
         ADMIN_EMAIL: { value: process.env.ADMIN_EMAIL, required: true },
+        // Service account (Neon Auth `admin` role) used server-side to
+        // change attendant emails/passwords. Optional: without it those
+        // edits are refused (503) instead of half-applied.
+        AUTH_SERVICE_EMAIL: { value: process.env.AUTH_SERVICE_EMAIL, required: false },
+        AUTH_SERVICE_PASSWORD: { value: process.env.AUTH_SERVICE_PASSWORD, required: false },
         APP_ORIGIN: { value: process.env.APP_ORIGIN, required: false },
       },
     },

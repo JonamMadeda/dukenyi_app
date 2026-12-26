@@ -75,6 +75,7 @@ class PersistentShopStore extends LocalShopStore {
     super.adjustments,
     super.closings,
     super.counts,
+    super.deletedProductIds,
   })  : _backupDatabase = backupDatabase,
         super.fromData(migrateStockLedger: true) {
     if (backupDatabase != null) {
@@ -255,6 +256,7 @@ class PersistentShopStore extends LocalShopStore {
         adjustments: snapshot.adjustments,
         closings: snapshot.closings,
         counts: snapshot.counts,
+        deletedProductIds: snapshot.deletedProductIds,
       );
       final rawVersion = data?['version'];
       if (rawVersion is! int || rawVersion < ShopSnapshot.currentVersion) {
@@ -300,6 +302,7 @@ class PersistentShopStore extends LocalShopStore {
         adjustments: recovered.adjustments,
         closings: recovered.closings,
         counts: recovered.counts,
+        deletedProductIds: recovered.deletedProductIds,
       );
       await _loadJournalInto(store);
       store.replayJournalEvents();

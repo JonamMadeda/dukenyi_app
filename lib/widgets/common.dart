@@ -110,23 +110,95 @@ class EmptyState extends StatelessWidget {
       );
 }
 
-void showMessage(BuildContext context, String message) {
-  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+void _showSnackBar(BuildContext context, SnackBar snackBar) {
+  final messenger = ScaffoldMessenger.of(context);
+  // Replace any toast already on screen instead of queueing behind it,
+  // so rapid successive actions report the latest result.
+  messenger.hideCurrentSnackBar();
+  messenger.showSnackBar(snackBar);
 }
 
-Future<bool> persistChanges(BuildContext context, ShopStore store) async {
+/// Neutral/informational and error messages (validation, failures).
+/// Success confirmations should use [showSuccess] so they are visually
+/// distinct (green with a check) from problems.
+void showMessage(BuildContext context, String message) {
+  _showSnackBar(context, SnackBar(content: Text(message)));
+}
+
+/// Success toast for a completed add/update/save: the small pop-up from
+/// the bottom of the screen, green with a check so it reads as "done"
+/// at a glance. Call only after the change has actually persisted
+/// (usually once [persistChanges] has returned true), and from a
+/// context that is still mounted (e.g. the caller that opened a sheet,
+/// after the sheet has closed) — not from a screen that pops itself.
+///
+/// [actionLabel]/[onPressed] add a trailing action button (e.g. Undo for
+/// a reversible change); the toast then stays up a little longer so
+/// there is time to tap it. Only offer an action whose reversal really
+/// exists — a fake Undo that does nothing is worse than none.
+void showSuccess(
+  BuildContext context,
+  String message, {
+  String? actionLabel,
+  VoidCallback? onPressed,
+}) {
+  _showSnackBar(
+    context,
+    SnackBar(
+      backgroundColor: DukenyiColors.success,
+      duration:
+          actionLabel == null ? const Duration(seconds: 4) : const Duration(seconds: 6),
+      content: Row(
+        children: [
+          const Icon(Icons.check_circle, color: Colors.white),
+          const SizedBox(width: 10),
+          Expanded(child: Text(message)),
+        ],
+      ),
+      action: actionLabel == null
+          ? null
+          : SnackBarAction(
+              label: actionLabel,
+              textColor: Colors.white,
+              onPressed: onPressed ?? () {},
+            ),
+    ),
+  );
+}
+
+/// Flushes the store, toasting on failure (with Retry) so a failed save
+/// is never silent. When [successMessage] is given, the matching
+/// success toast is shown here — including when the Retry action is
+/// what finally saves — so callers do not need a second conditional
+/// toast. Returns whether the save succeeded. Prefer this over calling
+/// `store.flush()` + [showSuccess] separately at new call sites, but
+/// keep the manual toast where the confirmation must wait for further
+/// work, or happen from another screen's context after this one pops.
+Future<bool> persistChanges(
+  BuildContext context,
+  ShopStore store, {
+  String? successMessage,
+}) async {
   try {
     await store.flush();
+    if (successMessage != null && context.mounted) {
+      showSuccess(context, successMessage);
+    }
     return true;
   } catch (_) {
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
+      _showSnackBar(
+        context,
         SnackBar(
+          backgroundColor: DukenyiColors.error,
           content: const Text('Could not save locally. Check device storage.'),
           action: SnackBarAction(
             label: 'Retry',
             onPressed: () {
-              if (context.mounted) persistChanges(context, store);
+              if (context.mounted) {
+                persistChanges(context, store,
+                    successMessage: successMessage);
+              }
             },
           ),
         ),

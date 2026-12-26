@@ -29,7 +29,9 @@ class SummaryScreen extends StatefulWidget {
 }
 
 class _SummaryScreenState extends State<SummaryScreen> {
-  SummaryPeriod period = SummaryPeriod.today;
+  // Default to the current month so an early-morning login still shows
+  // the month's trading instead of an empty "today".
+  SummaryPeriod period = SummaryPeriod.month;
 
   Future<void> showExpenses() async {
     await showModalBottomSheet<void>(
@@ -60,6 +62,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
       SummaryPeriod.week =>
         DateTime(now.year, now.month, now.day - now.weekday + 1),
       SummaryPeriod.month => DateTime(now.year, now.month),
+      SummaryPeriod.year => DateTime(now.year),
     };
     final sales = widget.store.sales
         .where((s) => !s.voided && !s.createdAt.isBefore(start))
@@ -103,6 +106,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
       SummaryPeriod.today => 'vs yesterday',
       SummaryPeriod.week => 'vs last week',
       SummaryPeriod.month => 'vs last month',
+      SummaryPeriod.year => 'vs last year',
     };
     const months = [
       'Jan',
@@ -125,11 +129,13 @@ class _SummaryScreenState extends State<SummaryScreen> {
       SummaryPeriod.today => dayLabel(now),
       SummaryPeriod.week => '${dayLabel(start)} – ${dayLabel(now)}',
       SummaryPeriod.month => '${months[now.month - 1]} ${now.year}',
+      SummaryPeriod.year => '${now.year}',
     };
 
     final list = ListView(
-      physics:
-          widget.onRefresh == null ? null : const AlwaysScrollableScrollPhysics(),
+      physics: widget.onRefresh == null
+          ? null
+          : const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
       children: [
         Text('Overview', style: Theme.of(context).textTheme.headlineSmall),
@@ -182,6 +188,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
                 value: SummaryPeriod.week, child: Text('This week')),
             DropdownMenuItem(
                 value: SummaryPeriod.month, child: Text('This month')),
+            DropdownMenuItem(
+                value: SummaryPeriod.year, child: Text('This year')),
           ],
           onChanged: (value) {
             if (value != null) setState(() => period = value);
