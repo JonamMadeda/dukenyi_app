@@ -50,7 +50,33 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   final _scrollController = ScrollController();
   PaymentMethod? payment;
   SaleStatusFilter status = SaleStatusFilter.all;
+
+  /// Per-operator filter for the owner's attendant oversight: key is
+  /// the operator id when stamped, else their recorded name/role for
+  /// earlier sales.
+  String? operatorKey;
   int _page = 0;
+
+  static String _operatorKeyOf(Sale sale) => sale.operatorId != null
+      ? 'id:${sale.operatorId}'
+      : sale.operatorName != null
+          ? 'name:${sale.operatorName}'
+          : 'role:${sale.role.name}';
+
+  static String _operatorLabelOf(Sale sale) =>
+      sale.operatorName ??
+      (sale.operatorId != null
+          ? 'Team member'
+          : sale.role == UserRole.owner
+              ? 'Owner'
+              : 'Attendant (earlier sales)');
+
+  String? _operatorLabelForKey(String key, List<Sale> sales) {
+    for (final sale in sales) {
+      if (_operatorKeyOf(sale) == key) return _operatorLabelOf(sale);
+    }
+    return null;
+  }
 
   @override
   void dispose() {
@@ -62,6 +88,13 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   Future<void> filters() async {
     var selectedPayment = payment;
     var selectedStatus = status;
+    var selectedOperator = operatorKey;
+    final operators = <String, String>{};
+    for (final sale in widget.store.sales) {
+      operators[_operatorKeyOf(sale)] = _operatorLabelOf(sale);
+    }
+    final operatorEntries = operators.entries.toList()
+      ..sort((a, b) => a.value.compareTo(b.value));
     await showModalBottomSheet<void>(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -105,11 +138,28 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                   onChanged: (v) => update(() => selectedStatus = v!),
                 ),
                 const SizedBox(height: 12),
+                DropdownButtonFormField<String?>(
+                  initialValue: selectedOperator,
+                  decoration: const InputDecoration(
+                    labelText: 'Operator',
+                    prefixIcon: Icon(Icons.badge_outlined),
+                  ),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                        value: null, child: Text('All operators')),
+                    for (final entry in operatorEntries)
+                      DropdownMenuItem<String?>(
+                          value: entry.key, child: Text(entry.value)),
+                  ],
+                  onChanged: (v) => update(() => selectedOperator = v),
+                ),
+                const SizedBox(height: 12),
                 FilledButton(
                   onPressed: () {
                     setState(() {
                       payment = selectedPayment;
                       status = selectedStatus;
+                      operatorKey = selectedOperator;
                       _page = 0;
                     });
                     Navigator.pop(context);
@@ -121,11 +171,12 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                     setState(() {
                       payment = null;
                       status = SaleStatusFilter.all;
+                      operatorKey = null;
                       _page = 0;
                     });
                     Navigator.pop(context);
                   },
-                  child: const Text('Clear payment/status'),
+                  child: const Text('Clear all filters'),
                 ),
               ],
             ),
@@ -256,6 +307,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       return !date.isBefore(start) &&
           date.isBefore(end) &&
           (payment == null || sale.paymentMethod == payment) &&
+          (operatorKey == null || _operatorKeyOf(sale) == operatorKey) &&
           matchesStatus(sale) &&
           (term.isEmpty ||
               sale.id.toLowerCase().contains(term) ||
@@ -269,6 +321,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
       return !date.isBefore(start) &&
           date.isBefore(end) &&
           (payment == null || saleReturn.refundMethod == payment) &&
+          (operatorKey == null ||
+              (sale != null && _operatorKeyOf(sale) == operatorKey)) &&
           (status == SaleStatusFilter.all ||
               status == SaleStatusFilter.returned) &&
           (term.isEmpty ||
@@ -463,7 +517,9 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               OutlinedButton.icon(
                 onPressed: filters,
                 icon: Icon(
-                  payment != null || status != SaleStatusFilter.all
+                  payment != null ||
+                          status != SaleStatusFilter.all ||
+                          operatorKey != null
                       ? Icons.filter_alt
                       : Icons.filter_alt_outlined,
                   size: 18,
@@ -494,7 +550,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                 children: [
                   Expanded(
                     child: Text(
-                      'Net sales · $periodTitle',
+                      'Net sales · $periodTitle'
+                      '${operatorKey == null ? '' : ' · ${_operatorLabelForKey(operatorKey!, allSales) ?? 'Operator'}'}',
                       style: Theme.of(context)
                           .textTheme
                           .labelMedium
@@ -539,7 +596,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
           _SalesEmptyState(
             filtered: term.isNotEmpty ||
                 payment != null ||
-                status != SaleStatusFilter.all,
+                status != SaleStatusFilter.all ||
+                operatorKey != null,
             onClear: () => setState(() {
               period = SalesPeriod.all;
               anchor = DateTime.now();
@@ -548,6 +606,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               searchController.clear();
               payment = null;
               status = SaleStatusFilter.all;
+              operatorKey = null;
               _page = 0;
             }),
           )

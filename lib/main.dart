@@ -621,6 +621,11 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                   onViewSales: () => _goToTab(2),
                   onViewPos: () => _goToTab(1),
                   onViewStock: () => _goToTab(3),
+                  operatorId: widget.neonSession?.userId,
+                  operatorName: widget.neonSession?.displayName ??
+                      widget.neonSession?.email,
+                  backupShopId:
+                      widget.demoData ? null : widget.neonSession?.shopId,
                 ),
               ),
               RepaintBoundary(
@@ -656,7 +661,7 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
               ),
               RepaintBoundary(
                 child: _visitedTabs.contains(4)
-                    ? const ChatScreen()
+                    ? ChatScreen(key: ValueKey('chat-$role'), role: role)
                     : const SizedBox.shrink(),
               ),
             ],

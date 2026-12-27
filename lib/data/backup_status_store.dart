@@ -52,6 +52,7 @@ class BackupStatusStore {
   static const _eventCursorKey = 'sync_event_cursor';
   static const _eventGenerationKey = 'sync_event_generation';
   static const _activeShopKey = 'sync_active_shop_id';
+  static const _attendantTipsKey = 'attendant_tips_dismissed';
 
   static String _scoped(String key, String? shopId) =>
       (shopId == null || shopId.isEmpty) ? key : '$key:$shopId';
@@ -137,6 +138,24 @@ class BackupStatusStore {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(_scoped(_eventCursorKey, shopId), cursor);
       await prefs.setInt(_scoped(_eventGenerationKey, shopId), generation);
+    } catch (_) {}
+  }
+
+  /// Whether the attendant first-run tips card has been dismissed on
+  /// this device (device-global, like the device id).
+  static Future<bool> attendantTipsDismissed() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_attendantTipsKey) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> dismissAttendantTips() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_attendantTipsKey, true);
     } catch (_) {}
   }
 

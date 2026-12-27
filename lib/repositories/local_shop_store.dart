@@ -1315,6 +1315,11 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     String? actorName,
     UserRole actorRole = UserRole.owner,
   }) {
+    // Voids/returns are owner actions (also enforced server-side for
+    // pushed events); attendants ask the owner instead.
+    if (actorRole != UserRole.owner) {
+      throw ArgumentError('Only the shop owner can void a sale.');
+    }
     final index = _sales.indexWhere((s) => s.id == id);
     if (index < 0 || _sales[index].voided) return;
     final sale = _sales[index];
@@ -1376,6 +1381,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     String? actorName,
     required UserRole actorRole,
   }) {
+    if (actorRole != UserRole.owner) {
+      throw ArgumentError('Only the shop owner can record a sale return.');
+    }
     final saleIndex = _sales.indexWhere((sale) => sale.id == saleId);
     if (saleIndex < 0) throw ArgumentError('Sale not found.');
     final sale = _sales[saleIndex];

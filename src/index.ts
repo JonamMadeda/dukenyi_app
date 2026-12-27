@@ -298,6 +298,197 @@ function validateSnapshotData(data: Record<string, unknown>): {
   return { version, counts: snapshotCounts(data) };
 }
 
+// --- Attendant-tier data protection -----------------------------------
+// Attendant devices replicate via events day-to-day and pull snapshots
+// only to bootstrap. Cost/profit fields are zeroed on the way out to an
+// attendant, and stamped/canonicalized from the stored snapshot on the
+// way in, so a redacted device can never overwrite canonical values.
+// Owners (and the admin overview) are unaffected.
+
+type RowMap = Record<string, unknown>;
+
+function asRows(value: unknown): RowMap[] {
+  return Array.isArray(value) ? (value as RowMap[]) : [];
+}
+
+function zeroSaleItemCosts(row: RowMap): void {
+  for (const item of asRows(row.items)) item.buy = 0;
+}
+
+function redactSnapshotForAttendant(original: unknown): unknown {
+  const data = JSON.parse(
+    JSON.stringify(original ?? {}),
+  ) as Record<string, unknown>;
+  for (const p of asRows(data.products)) p.buy = 0;
+  for (const s of asRows(data.sales)) zeroSaleItemCosts(s);
+  for (const r of asRows(data.saleReturns)) {
+    for (const i of asRows(r.items)) i.costAmount = 0;
+  }
+  for (const r of asRows(data.restocks)) r.buy = 0;
+  for (const o of asRows(data.purchaseOrders)) {
+    o.buyingPrice = 0;
+    // Non-empty: the client snapshot validator rejects blank suppliers.
+    o.supplier = "Not available";
+  }
+  // Expense rows are dropped, not zeroed: the client validator rejects
+  // non-positive amounts, and attendants have no use for the rows.
+  data.expenses = [];
+  for (const c of asRows(data.closings)) {
+    c.expectedCash = 0;
+    c.expectedMpesa = 0;
+    c.actualCash = 0;
+    c.actualMpesa = 0;
+  }
+  return data;
+}
+
+function redactEventPayloadForAttendant(type: string, original: unknown): unknown {
+  if (typeof original !== "object" || original === null) return original;
+  const payload = JSON.parse(JSON.stringify(original)) as RowMap;
+  switch (type) {
+    case "saleCreated":
+    case "saleVoided":
+      zeroSaleItemCosts(payload);
+      break;
+    case "saleReturned":
+      for (const i of asRows(payload.items)) i.costAmount = 0;
+      break;
+    case "productUpserted":
+    case "restockCreated":
+      payload.buy = 0;
+      break;
+    case "purchaseOrderCreated":
+    case "purchaseOrderReceived":
+    case "purchaseOrderCancelled":
+      payload.buyingPrice = 0;
+      payload.supplier = "Not available";
+      break;
+    case "expenseCreated":
+    case "expenseVoided":
+      // 1 KSh keeps the row valid for the client's snapshot validator
+      // (amounts must be positive); the attendant UI never displays
+      // expenses, and snapshot pushes restore canonical rows.
+      payload.amount = 1;
+      payload.category = "";
+      payload.description = "";
+      break;
+    case "closingRecorded":
+      payload.expectedCash = 0;
+      payload.expectedMpesa = 0;
+      payload.actualCash = 0;
+      payload.actualMpesa = 0;
+      break;
+    default:
+      // stockAdjusted / countRecorded carry quantities only.
+      break;
+  }
+  return payload;
+}
+
+function productBuyMap(snapshotData: unknown): Map<string, number> {
+  const map = new Map<string, number>();
+  const rows = asRows((snapshotData as RowMap | null)?.products);
+  for (const p of rows) {
+    if (typeof p.id === "string" && typeof p.buy === "number") {
+      map.set(p.id, p.buy);
+    }
+  }
+  return map;
+}
+
+/** Overwrites every cost field in an attendant-pushed snapshot with the
+ * canonical stored value (matched by entity id), stamps new attendant
+ * sales/restock-requests from canonical product costs, and restores the
+ * collections attendants cannot write. Returns the mutated copy. */
+function canonicalizeAttendantSnapshot(
+  data: RowMap,
+  canonical: unknown,
+): RowMap {
+  const canon = (canonical ?? {}) as RowMap;
+  const byId = (rows: RowMap[]) =>
+    new Map(rows.map((r) => [String(r.id), r]));
+  const canonProducts = byId(asRows(canon.products));
+  const canonSales = byId(asRows(canon.sales));
+  const canonRestocks = byId(asRows(canon.restocks));
+  const canonOrders = byId(asRows(canon.purchaseOrders));
+  const canonReturns = byId(asRows(canon.saleReturns));
+
+  for (const p of asRows(data.products)) {
+    const c = canonProducts.get(String(p.id));
+    if (c && typeof c.buy === "number") p.buy = c.buy;
+  }
+  for (const s of asRows(data.sales)) {
+    const canonSale = canonSales.get(String(s.id));
+    const canonItems = new Map(
+      asRows(canonSale?.items).map((i) => [String(i.productId), i]),
+    );
+    for (const item of asRows(s.items)) {
+      const ci = canonItems.get(String(item.productId));
+      if (ci && typeof ci.buy === "number") {
+        item.buy = ci.buy;
+        continue;
+      }
+      const cp = canonProducts.get(String(item.productId));
+      if (cp && typeof cp.buy === "number") item.buy = cp.buy;
+    }
+  }
+  for (const r of asRows(data.saleReturns)) {
+    const canonReturn = canonReturns.get(String(r.id));
+    const canonItems = new Map(
+      asRows(canonReturn?.items).map((i) => [String(i.productId), i]),
+    );
+    const canonSale = canonSales.get(String(r.saleId));
+    const saleItems = new Map(
+      asRows(canonSale?.items).map((i) => [String(i.productId), i]),
+    );
+    for (const item of asRows(r.items)) {
+      const ci = canonItems.get(String(item.productId));
+      if (ci && typeof ci.costAmount === "number") {
+        item.costAmount = ci.costAmount;
+        continue;
+      }
+      const si = saleItems.get(String(item.productId));
+      const cp = canonProducts.get(String(item.productId));
+      const buy = (si?.buy as number) ?? (cp?.buy as number);
+      if (typeof buy === "number" && typeof item.quantity === "number") {
+        item.costAmount = buy * item.quantity;
+      }
+    }
+  }
+  for (const r of asRows(data.restocks)) {
+    const c = canonRestocks.get(String(r.id));
+    if (c && typeof c.buy === "number") {
+      r.buy = c.buy;
+      continue;
+    }
+    const cp = canonProducts.get(String(r.productId));
+    if (cp && typeof cp.buy === "number") r.buy = cp.buy;
+  }
+  for (const o of asRows(data.purchaseOrders)) {
+    const c = canonOrders.get(String(o.id));
+    if (c) {
+      if (typeof c.buyingPrice === "number") o.buyingPrice = c.buyingPrice;
+      if (typeof c.supplier === "string") o.supplier = c.supplier;
+    } else {
+      // A new order from an attendant device is a restock request:
+      // the owner sets supplier/cost when fulfilling it.
+      o.buyingPrice = 0;
+      o.actorRole = "attendant";
+    }
+  }
+  for (const key of ["expenses", "closings", "counts", "adjustments"]) {
+    if (canon[key] !== undefined) {
+      data[key] = JSON.parse(JSON.stringify(canon[key]));
+    }
+  }
+  if (canon.deletedProductIds !== undefined) {
+    data.deletedProductIds = JSON.parse(
+      JSON.stringify(canon.deletedProductIds),
+    );
+  }
+  return data;
+}
+
 async function pruneSnapshotVersions(shopId: string): Promise<void> {
   // Events already rolled into the latest snapshot (seq <= event_seq)
   // are redundant for new devices, which baseline from the snapshot.
@@ -1036,6 +1227,41 @@ export default async function handler(request: Request): Promise<Response> {
       ) {
         throw new HttpError(403, "product_events_owner_only");
       }
+      // Attendants may only push sales they ring up and restock
+      // requests. Costs and operator identity are stamped here from
+      // the stored snapshot/profile, never trusted from the client
+      // (whose copy of the data is redacted — see above).
+      if (profile.role === "attendant") {
+        const allowed = new Set(["saleCreated", "purchaseOrderCreated"]);
+        if (events.some((e) => !allowed.has(e.type))) {
+          throw new HttpError(403, "attendant_event_not_allowed");
+        }
+        let canonicalProducts = new Map<string, number>();
+        const canonRes = await pool.query<{ data: unknown }>(
+          "select data from public.shop_snapshots where shop_id = $1",
+          [body.shopId],
+        );
+        if (canonRes.rows.length > 0) {
+          canonicalProducts = productBuyMap(canonRes.rows[0].data);
+        }
+        for (const e of events) {
+          if (e.type === "saleCreated") {
+            e.payload.role = "attendant";
+            e.payload.operatorId = userId;
+            e.payload.operatorName =
+              profile.displayName ??
+              e.payload.operatorName ??
+              profile.email;
+            for (const item of asRows(e.payload.items)) {
+              const buy = canonicalProducts.get(String(item.productId));
+              if (buy !== undefined) item.buy = buy;
+            }
+          } else if (e.type === "purchaseOrderCreated") {
+            e.payload.buyingPrice = 0;
+            e.payload.actorRole = "attendant";
+          }
+        }
+      }
 
       const client = await pool.connect();
       let accepted = 0;
@@ -1150,7 +1376,10 @@ export default async function handler(request: Request): Promise<Response> {
         eventId: r.event_id,
         type: r.type,
         entityId: r.entity_id,
-        payload: r.payload,
+        payload:
+          profile.role === "attendant"
+            ? redactEventPayloadForAttendant(r.type as string, r.payload)
+            : r.payload,
         deviceId: r.device_id,
         actorId: r.actor_id,
         createdAt:
@@ -1223,8 +1452,11 @@ export default async function handler(request: Request): Promise<Response> {
         throw new HttpError(400, "invalid_body");
       }
       const data = rawData as Record<string, unknown>;
-      const { version: schemaVersion, counts } = validateSnapshotData(data);
-      const computedHash = shopDataHash(data);
+      const validatedInitial = validateSnapshotData(data);
+      let schemaVersion = validatedInitial.version;
+      let counts = validatedInitial.counts;
+      let computedHash = shopDataHash(data);
+      let effectiveData: Record<string, unknown> = data;
       if (
         typeof body.dataHash === "string" &&
         body.dataHash.length > 0 &&
@@ -1235,6 +1467,25 @@ export default async function handler(request: Request): Promise<Response> {
       const replace = body.replace === true;
       if (replace && profile.role !== "owner") {
         throw new HttpError(403, "replace_owner_only");
+      }
+      // An attendant device holds redacted costs, so canonicalize its
+      // snapshot against the stored copy before storing: the hash and
+      // counts below describe what is actually saved.
+      if (profile.role === "attendant") {
+        const canonRes = await pool.query<{ data: unknown }>(
+          "select data from public.shop_snapshots where shop_id = $1",
+          [body.shopId],
+        );
+        if (canonRes.rows.length > 0) {
+          effectiveData = canonicalizeAttendantSnapshot(
+            JSON.parse(JSON.stringify(data)) as Record<string, unknown>,
+            canonRes.rows[0].data,
+          );
+          const validated = validateSnapshotData(effectiveData);
+          schemaVersion = validated.version;
+          counts = validated.counts;
+          computedHash = shopDataHash(effectiveData);
+        }
       }
       const versionId =
         typeof body.versionId === "string" &&
@@ -1247,7 +1498,7 @@ export default async function handler(request: Request): Promise<Response> {
           ? body.deviceId
           : null;
       const sizeBytes = new TextEncoder().encode(
-        JSON.stringify(data),
+        JSON.stringify(effectiveData),
       ).length;
 
       const client = await pool.connect();
@@ -1328,7 +1579,7 @@ export default async function handler(request: Request): Promise<Response> {
           [
             versionId,
             body.shopId,
-            JSON.stringify(data),
+            JSON.stringify(effectiveData),
             computedHash,
             newGeneration,
             schemaVersion,
@@ -1356,7 +1607,7 @@ export default async function handler(request: Request): Promise<Response> {
            returning updated_at`,
           [
             body.shopId,
-            JSON.stringify(data),
+            JSON.stringify(effectiveData),
             userId,
             newGeneration,
             versionId,
@@ -1445,7 +1696,10 @@ export default async function handler(request: Request): Promise<Response> {
         return jsonResponse(request, {
           shopId,
           versionId: row.id,
-          data: row.data,
+          data:
+            profile.role === "attendant"
+              ? redactSnapshotForAttendant(row.data)
+              : row.data,
           dataHash: row.data_hash,
           generation: row.generation,
           updatedAt: row.created_at,
@@ -1472,7 +1726,15 @@ export default async function handler(request: Request): Promise<Response> {
       if (url.searchParams.get("meta") === "1") {
         return jsonResponse(request, meta);
       }
-      return jsonResponse(request, { ...meta, data: row.data });
+      return jsonResponse(request, {
+        ...meta,
+        // dataHash stays the canonical stored hash; only the payload
+        // handed to an attendant is redacted.
+        data:
+          profile.role === "attendant"
+            ? redactSnapshotForAttendant(row.data)
+            : row.data,
+      });
     }
 
     return jsonResponse(request, { error: "not_found" }, 404);

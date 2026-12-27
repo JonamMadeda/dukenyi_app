@@ -367,6 +367,10 @@ void main() {
         ['Summary', 'Restock list', 'Chat']);
     await tester.tap(find.text('Restock list'));
     await tester.pumpAndSettle();
+    // Rows carry a restock-request action now, so scroll Milk (low
+    // stock, below the first couple of rows) into view like a user.
+    await tester.drag(find.byType(ListView).last, const Offset(0, -300));
+    await tester.pumpAndSettle();
     expect(find.text('Milk 500ml'), findsOneWidget);
     expect(find.text('Edit'), findsNothing);
   });

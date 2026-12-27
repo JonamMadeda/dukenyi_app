@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../models/userrole.dart';
 import '../theme/dukenyicolors.dart';
 import '../theme/dukenyisizes.dart';
 
@@ -11,9 +12,13 @@ import '../theme/dukenyisizes.dart';
 /// with a placeholder saying the AI service is not connected yet. The API
 /// key/integration will replace the placeholder reply in [_send] later;
 /// the page intentionally takes no store/API arguments yet so wiring it
-/// up later does not change the navigation.
+/// up later does not change the navigation. [role] already scopes the
+/// greeting and suggested questions — attendants are never prompted
+/// with owner-only topics (expenses, shop-wide sales) — and the real
+/// integration must gate its data access by the same role.
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key});
+  final UserRole role;
+  const ChatScreen({super.key, this.role = UserRole.owner});
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -32,12 +37,24 @@ class _ChatMessage {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  static const _suggestions = [
+  static const _ownerSuggestions = [
     'How did we sell today?',
     "What's low in stock?",
     'Top sellers this month',
     'Expenses this week',
   ];
+
+  /// Attendant-safe questions: stock, prices and their own sales only.
+  static const _attendantSuggestions = [
+    "What's low in stock?",
+    'How do I record a sale?',
+    'What did I sell today?',
+    'How do refunds work?',
+  ];
+
+  List<String> get _suggestions => widget.role == UserRole.attendant
+      ? _attendantSuggestions
+      : _ownerSuggestions;
 
   static const _placeholderReply =
       "I'm not connected to the AI service yet, so I can't answer that yet. "
@@ -45,15 +62,24 @@ class _ChatScreenState extends State<ChatScreen> {
 
   final _controller = TextEditingController();
   final _scrollController = ScrollController();
-  final List<_ChatMessage> _messages = [
-    _ChatMessage(
-      text: "Hi! I'm Dukenyi AI. Ask me about today's sales, low stock, "
-          'top sellers or expenses.\n\n'
-          "I'm not connected yet — this preview shows how the chat will work.",
+  final List<_ChatMessage> _messages = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _messages.add(_ChatMessage(
+      text: widget.role == UserRole.attendant
+          ? "Hi! I'm Dukenyi AI. Ask me about stock levels, prices or "
+              'the sales you recorded.\n\n'
+              "I'm not connected yet — this preview shows how the chat will work."
+          : "Hi! I'm Dukenyi AI. Ask me about today's sales, low stock, "
+              'top sellers or expenses.\n\n'
+              "I'm not connected yet — this preview shows how the chat will work.",
       isUser: false,
       time: DateTime.now(),
-    ),
-  ];
+    ));
+  }
+
   bool _typing = false;
   Timer? _typingTimer;
 
@@ -124,7 +150,9 @@ class _ChatScreenState extends State<ChatScreen> {
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       Text(
-                        'Sales, stock and expense questions',
+                        widget.role == UserRole.attendant
+                            ? 'Stock, prices and your sales'
+                            : 'Sales, stock and expense questions',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ],

@@ -182,48 +182,50 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
         builder: (dialogContext) {
           dialogRoute ??= ModalRoute.of(dialogContext);
           return AlertDialog(
-        title: Text('Receive ${order.productName}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('Outstanding: ${order.outstandingQuantity} units'),
-            TextField(
-              controller: quantity,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(labelText: 'Quantity received'),
+            title: Text('Receive ${order.productName}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('Outstanding: ${order.outstandingQuantity} units'),
+                TextField(
+                  controller: quantity,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration:
+                      const InputDecoration(labelText: 'Quantity received'),
+                ),
+                TextField(
+                  controller: price,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: const InputDecoration(
+                    labelText: 'Actual buying price per unit (KSh)',
+                  ),
+                ),
+              ],
             ),
-            TextField(
-              controller: price,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(
-                labelText: 'Actual buying price per unit (KSh)',
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
               ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final q = int.tryParse(quantity.text);
-              final cost = int.tryParse(price.text);
-              if (q == null ||
-                  cost == null ||
-                  q <= 0 ||
-                  q > order.outstandingQuantity) {
-                showMessage(context, 'Enter a valid quantity and unit cost.');
-                return;
-              }
-              Navigator.pop(context, (q, cost));
-            },
-            child: const Text('Receive stock'),
-          ),
-        ],
+              FilledButton(
+                onPressed: () {
+                  final q = int.tryParse(quantity.text);
+                  final cost = int.tryParse(price.text);
+                  if (q == null ||
+                      cost == null ||
+                      q <= 0 ||
+                      q > order.outstandingQuantity) {
+                    showMessage(
+                        context, 'Enter a valid quantity and unit cost.');
+                    return;
+                  }
+                  Navigator.pop(context, (q, cost));
+                },
+                child: const Text('Receive stock'),
+              ),
+            ],
           );
         },
       ),
@@ -260,6 +262,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                       contentPadding: EdgeInsets.zero,
                       title: Text(order.productName),
                       subtitle: Text(
+                        '${order.actorRole == 'attendant' ? 'Requested by attendant · ' : ''}'
                         '${order.supplier} · ${order.receivedQuantity}/${order.quantity} received'
                         '${order.expectedAt == null ? '' : ' · due ${dateLabel(order.expectedAt!)}'}',
                       ),

@@ -15,6 +15,14 @@ class SummaryScreen extends StatefulWidget {
   final VoidCallback? onViewPos;
   final VoidCallback? onViewStock;
   final Future<void> Function()? onRefresh;
+
+  /// Signed-in operator, used only to scope the attendant dashboard to
+  /// that attendant's own sales.
+  final String? operatorId;
+  final String? operatorName;
+
+  /// Shop for the attendant dashboard's backup-status line; null hides it.
+  final String? backupShopId;
   const SummaryScreen({
     super.key,
     required this.store,
@@ -23,6 +31,9 @@ class SummaryScreen extends StatefulWidget {
     this.onViewPos,
     this.onViewStock,
     this.onRefresh,
+    this.operatorId,
+    this.operatorName,
+    this.backupShopId,
   });
   @override
   State<SummaryScreen> createState() => _SummaryScreenState();
@@ -53,7 +64,10 @@ class _SummaryScreenState extends State<SummaryScreen> {
           store: widget.store,
           onViewPos: widget.onViewPos,
           onViewStock: widget.onViewStock,
-          onRefresh: widget.onRefresh);
+          onRefresh: widget.onRefresh,
+          operatorId: widget.operatorId,
+          operatorName: widget.operatorName,
+          backupShopId: widget.backupShopId);
     }
     final summary = widget.store.summarize(period);
     final now = DateTime.now();
