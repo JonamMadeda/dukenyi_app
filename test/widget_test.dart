@@ -13,7 +13,8 @@ void main() {
     expect(find.text('Owner dashboard'), findsOneWidget);
     expect(find.text('Overview'), findsOneWidget);
     expect(find.byTooltip('Preview role'), findsOneWidget);
-    expect(find.byTooltip('Menu'), findsOneWidget);
+    expect(find.byTooltip('Shop tools'), findsOneWidget);
+    expect(find.byTooltip('Account'), findsOneWidget);
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bar.selectedIndex, 0);
     expect(
@@ -202,7 +203,7 @@ void main() {
     await tester.tap(find.text('Maize Flour 2kg'));
     await tester.pump();
     expect(find.text('2 items in basket'), findsOneWidget);
-    await tester.tap(find.text('Checkout'));
+    await tester.tap(find.text('Review & pay'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Remove one Maize Flour 2kg'));
     await tester.pump();
@@ -303,7 +304,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(product.name));
     await tester.pump();
-    await tester.tap(find.text('Checkout'));
+    await tester.tap(find.text('Review & pay'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(TextButton, '1'));
     await tester.pumpAndSettle();
@@ -359,14 +360,19 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Attendant'));
     await tester.pumpAndSettle();
-    expect(find.text('Attendant dashboard'), findsWidgets);
+    expect(find.text('Attendant dashboard'), findsNothing);
+    expect(find.text('EXPECTED TO HAND OVER'), findsOneWidget);
     expect(find.text('Expenses'), findsNothing);
     expect(find.text('Total sales'), findsNothing);
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bar.destinations.cast<NavigationDestination>().map((d) => d.label),
-        ['Summary', 'Restock list', 'Chat']);
-    await tester.tap(find.text('Restock list'));
+        ['Home', 'Sell', 'Stock', 'My sales']);
+    await tester.tap(find.descendant(
+      of: find.byType(NavigationBar),
+      matching: find.text('Stock'),
+    ));
     await tester.pumpAndSettle();
+    expect(find.text('Stock & prices'), findsOneWidget);
     // Rows carry a restock-request action now, so scroll Milk (low
     // stock, below the first couple of rows) into view like a user.
     await tester.drag(find.byType(ListView).last, const Offset(0, -300));

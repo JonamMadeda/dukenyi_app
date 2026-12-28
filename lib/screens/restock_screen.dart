@@ -264,7 +264,8 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                       subtitle: Text(
                         '${order.actorRole == 'attendant' ? 'Requested by attendant · ' : ''}'
                         '${order.supplier} · ${order.receivedQuantity}/${order.quantity} received'
-                        '${order.expectedAt == null ? '' : ' · due ${dateLabel(order.expectedAt!)}'}',
+                        '${order.expectedAt == null ? '' : ' · due ${dateLabel(order.expectedAt!)}'}'
+                        '${order.note.isEmpty ? '' : ' · “${order.note}”'}',
                       ),
                       trailing: order.isOverReceived
                           ? const Text(

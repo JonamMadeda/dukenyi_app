@@ -10,6 +10,7 @@ import '../updater/update_dialog.dart';
 import '../updater/updater_config.dart';
 import '../widgets/common.dart';
 import 'attendant_dashboard.dart';
+import 'change_password_screen.dart';
 
 String _roleLabel(UserRole role) => switch (role) {
       UserRole.owner => 'Shop owner',
@@ -42,6 +43,19 @@ class AccountScreen extends StatelessWidget {
     this.showAttendantTools = false,
     this.onSignOut,
   });
+
+  Future<void> _changePassword(BuildContext context) async {
+    final api = neonApi;
+    if (api == null) return;
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => ChangePasswordScreen(api: api)),
+    );
+    if (changed == true && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Password changed.')),
+      );
+    }
+  }
 
   Future<void> _confirmSignOut(BuildContext context) async {
     final pending = store?.pendingEventCount ?? 0;
@@ -220,6 +234,13 @@ class AccountScreen extends StatelessWidget {
                     ? 'Demo data'
                     : 'Local data',
           ),
+        if (neonApi != null && session != null)
+          _actionTile(
+            Icons.lock_outline,
+            'Change password',
+            'Set a new password for this account',
+            () => _changePassword(context),
+          ),
         if (isAttendant) ...[
           const SizedBox(height: 8),
           Text('Your activity', style: Theme.of(context).textTheme.titleMedium),
@@ -248,9 +269,9 @@ class AccountScreen extends StatelessWidget {
               _dutyTile(Icons.point_of_sale_outlined,
                   'Record sales and give customers their receipt.'),
               _dutyTile(Icons.inventory_2_outlined,
-                  'Check selling prices and stock levels in the Stock list.'),
+                  'Check selling prices and stock levels in the Stock tab.'),
               _dutyTile(Icons.notifications_none_outlined,
-                  'Ask for a restock from the Stock list when something is low or out.'),
+                  'Ask for a restock from the Stock tab when something is low or out.'),
               const SizedBox(height: 8),
               Text(
                 'Shop profit, costs and other shop records are visible '
@@ -264,14 +285,14 @@ class AccountScreen extends StatelessWidget {
           const SizedBox(height: 8),
           _faqTile(
             'How do I record a sale?',
-            'Tap Record a sale on the home tab, add the items, choose '
+            'Tap Sell in the bottom bar (or New sale on Home), add the items, choose '
                 'Cash or M-Pesa, then confirm. The sale is saved on this '
                 'phone right away and backs up when you are online. '
                 'You can share the receipt with the customer afterwards.',
           ),
           _faqTile(
             'Something is out of stock. What should I do?',
-            'Open the Stock list and tap Request restock on the item. '
+            'Open the Stock tab and tap Request restock on the item. '
                 'The shop owner sees the request and handles buying '
                 'from suppliers.',
           ),

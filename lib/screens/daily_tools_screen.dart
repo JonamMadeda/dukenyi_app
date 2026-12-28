@@ -626,6 +626,25 @@ class _DailyClosingScreenState extends State<DailyClosingScreen> {
                   title: Text(_day(closing.day)),
                   subtitle: Text(
                       'Cash difference ${money(closing.cashDifference)} · M-Pesa difference ${money(closing.mpesaDifference)}'))),
+        const SizedBox(height: 16),
+        Text('Attendant handovers',
+            style: Theme.of(context).textTheme.titleLarge),
+        if (widget.store.handovers.where((h) => _date(h.day) == day).isEmpty)
+          const EmptyState('No attendant handovers for this day.'),
+        for (final handover
+            in widget.store.handovers.where((h) => _date(h.day) == day))
+          ShopCard(
+            child: ListTile(
+              title: Text(
+                  '${handover.operatorName ?? 'Attendant'} · cash ${money(handover.declaredCash)}'),
+              subtitle: Text(
+                'Expected till ${money(handover.expectedTillCash)} '
+                '(sales ${money(handover.expectedCash)} + float ${money(handover.openingFloat)}) · '
+                'difference ${_signed(handover.cashDifference)}'
+                '${handover.note.isEmpty ? '' : ' · “${handover.note}”'}',
+              ),
+            ),
+          ),
       ]),
       bottomNavigationBar: SafeArea(
           child: Padding(

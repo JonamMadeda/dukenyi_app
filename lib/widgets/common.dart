@@ -1,4 +1,6 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../theme/dukenyicolors.dart';
 import '../theme/dukenyisizes.dart';
@@ -24,6 +26,28 @@ class ShopCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(16),
         ),
         child: child,
+      );
+}
+
+/// Section heading with an optional right-aligned action ("View all") —
+/// the one header pattern for home-style pages, so sections line up
+/// instead of each screen inventing its own title/action row.
+class SectionHeader extends StatelessWidget {
+  final String title;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  const SectionHeader(this.title, {super.key, this.actionLabel, this.onAction});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Row(children: [
+          Expanded(
+            child: Text(title, style: Theme.of(context).textTheme.titleMedium),
+          ),
+          if (actionLabel != null && onAction != null)
+            TextButton(onPressed: onAction, child: Text(actionLabel!)),
+        ]),
       );
 }
 
@@ -146,8 +170,9 @@ void showSuccess(
     context,
     SnackBar(
       backgroundColor: DukenyiColors.success,
-      duration:
-          actionLabel == null ? const Duration(seconds: 4) : const Duration(seconds: 6),
+      duration: actionLabel == null
+          ? const Duration(seconds: 4)
+          : const Duration(seconds: 6),
       content: Row(
         children: [
           const Icon(Icons.check_circle, color: Colors.white),
@@ -164,6 +189,27 @@ void showSuccess(
             ),
     ),
   );
+}
+
+/// Shares [text] via the platform share sheet (WhatsApp, SMS, …).
+/// Falls back to copying to the clipboard with [fallbackMessage] when
+/// no share target is available (e.g. desktop/web) or sharing fails —
+/// the text always reaches the user either way.
+Future<void> shareText(
+  BuildContext context,
+  String text, {
+  String? subject,
+  required String fallbackMessage,
+}) async {
+  try {
+    final result = await SharePlus.instance
+        .share(ShareParams(text: text, subject: subject));
+    if (result.status != ShareResultStatus.unavailable) return;
+  } catch (_) {
+    // Fall through to the clipboard copy below.
+  }
+  await Clipboard.setData(ClipboardData(text: text));
+  if (context.mounted) showSuccess(context, fallbackMessage);
 }
 
 /// Flushes the store, toasting on failure (with Retry) so a failed save
@@ -196,8 +242,7 @@ Future<bool> persistChanges(
             label: 'Retry',
             onPressed: () {
               if (context.mounted) {
-                persistChanges(context, store,
-                    successMessage: successMessage);
+                persistChanges(context, store, successMessage: successMessage);
               }
             },
           ),

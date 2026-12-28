@@ -91,6 +91,38 @@ alter table public.app_users drop constraint if exists app_users_role_check;
 alter table public.app_users add constraint app_users_role_check
   check (role in ('owner', 'attendant', 'admin'));
 
+-- Accounts created with a temporary password shared out-of-band (by the
+-- platform admin or a shop owner) must set their own password at first
+-- sign-in; requireProfile surfaces the flag and only a verified
+-- POST /profile/change-password clears it.
+alter table public.app_users
+  add column if not exists must_change_password boolean not null default false;
+
+-- Security audit trail for account lifecycle events handled by the
+-- Function (creation, password changes, suspension, removal, attendant
+-- edits). Actor/target are app_users ids; metadata holds non-sensitive
+-- detail only (roles, changed field names) -- never passwords.
+create table if not exists public.auth_audit_log (
+  id bigint generated always as identity primary key,
+  actor_id text,
+  target_id text,
+  action text not null,
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists auth_audit_log_created_idx
+  on public.auth_audit_log (created_at desc);
+
+-- Fixed-window counters behind enforceRateLimit() for the sensitive
+-- unauthenticated/self-service endpoints (admin bootstrap, password
+-- change). Rows older than a day are pruned opportunistically.
+create table if not exists public.rate_limits (
+  key text not null,
+  window_start timestamptz not null,
+  attempts int not null default 0,
+  primary key (key, window_start)
+);
+
 -- Normalized shop records (populated by scripts/seed-year-data.mjs with a
 -- year of simulated trading; the Flutter app itself reads the snapshot
 -- JSON in shop_snapshots, these tables make the data queryable in SQL).

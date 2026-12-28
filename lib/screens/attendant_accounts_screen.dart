@@ -169,7 +169,8 @@ class _AttendantAccountsScreenState extends State<AttendantAccountsScreen> {
       body: ListView(padding: const EdgeInsets.all(16), children: [
         const Text(
             'Attendants sign in with the email and temporary password you '
-            'create here. They cannot create their own accounts.'),
+            'create here. They cannot create their own accounts, and they '
+            'will be asked to set their own password at first sign-in.'),
         const SizedBox(height: 16),
         ShopCard(
           child:
@@ -329,7 +330,8 @@ class _EditAttendantDialogState extends State<_EditAttendantDialog> {
               decoration: const InputDecoration(
                 labelText: 'New password (blank = unchanged)',
                 prefixIcon: Icon(Icons.lock_outline),
-                helperText: 'At least 8 characters when changing it',
+                helperText:
+                    'At least 8 characters; the attendant must change it at next sign-in',
               ),
             ),
             const SizedBox(height: 12),

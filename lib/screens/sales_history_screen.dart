@@ -7,6 +7,8 @@ import '../repositories/shop_store.dart';
 import '../theme/dukenyicolors.dart';
 import '../theme/dukenyisizes.dart';
 import '../widgets/common.dart';
+import 'return_requests_screen.dart';
+import 'sale_receipt_sheet.dart';
 
 enum SalesPeriod { all, day, week, month, year, custom }
 
@@ -27,6 +29,13 @@ class SalesHistoryScreen extends StatefulWidget {
   final String? operatorName;
   final VoidCallback? onOpenPos;
   final Future<void> Function()? onRefresh;
+
+  /// Attendant "My sales" mode: only the signed-in operator's own sales
+  /// (and returns against them) are listed, the operator filter is
+  /// hidden, and rows open the receipt instead of the owner details
+  /// sheet. Defaults to Today.
+  final bool ownSalesOnly;
+  final SalesPeriod? initialPeriod;
   const SalesHistoryScreen(
       {super.key,
       required this.store,
@@ -34,7 +43,9 @@ class SalesHistoryScreen extends StatefulWidget {
       this.operatorId,
       this.operatorName,
       this.onOpenPos,
-      this.onRefresh});
+      this.onRefresh,
+      this.ownSalesOnly = false,
+      this.initialPeriod});
 
   @override
   State<SalesHistoryScreen> createState() => _SalesHistoryScreenState();
@@ -42,7 +53,23 @@ class SalesHistoryScreen extends StatefulWidget {
 
 class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
   static const _pageSize = 15;
-  SalesPeriod period = SalesPeriod.all;
+  late SalesPeriod period;
+
+  @override
+  void initState() {
+    super.initState();
+    period = widget.initialPeriod ??
+        (widget.ownSalesOnly ? SalesPeriod.day : SalesPeriod.all);
+  }
+
+  /// Mirrors `_isOwnSale` in attendant_dashboard.dart: signed-in
+  /// operator id when present, else attendant-role sales with no
+  /// operator stamped (local preview/demo fallback).
+  bool _isOwnSale(Sale sale) =>
+      !widget.ownSalesOnly ||
+      (widget.operatorId != null
+          ? sale.operatorId == widget.operatorId
+          : sale.role == UserRole.attendant && sale.operatorId == null);
   DateTime anchor = DateTime.now();
   DateTimeRange? custom;
   String query = '';
@@ -137,22 +164,24 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                   ],
                   onChanged: (v) => update(() => selectedStatus = v!),
                 ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String?>(
-                  initialValue: selectedOperator,
-                  decoration: const InputDecoration(
-                    labelText: 'Operator',
-                    prefixIcon: Icon(Icons.badge_outlined),
+                if (!widget.ownSalesOnly) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String?>(
+                    initialValue: selectedOperator,
+                    decoration: const InputDecoration(
+                      labelText: 'Operator',
+                      prefixIcon: Icon(Icons.badge_outlined),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                          value: null, child: Text('All operators')),
+                      for (final entry in operatorEntries)
+                        DropdownMenuItem<String?>(
+                            value: entry.key, child: Text(entry.value)),
+                    ],
+                    onChanged: (v) => update(() => selectedOperator = v),
                   ),
-                  items: [
-                    const DropdownMenuItem<String?>(
-                        value: null, child: Text('All operators')),
-                    for (final entry in operatorEntries)
-                      DropdownMenuItem<String?>(
-                          value: entry.key, child: Text(entry.value)),
-                  ],
-                  onChanged: (v) => update(() => selectedOperator = v),
-                ),
+                ],
                 const SizedBox(height: 12),
                 FilledButton(
                   onPressed: () {
@@ -304,7 +333,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
         };
     final sales = allSales.where((sale) {
       final date = sale.createdAt.toLocal();
-      return !date.isBefore(start) &&
+      return _isOwnSale(sale) &&
+          !date.isBefore(start) &&
           date.isBefore(end) &&
           (payment == null || sale.paymentMethod == payment) &&
           (operatorKey == null || _operatorKeyOf(sale) == operatorKey) &&
@@ -318,7 +348,8 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
     final returns = widget.store.saleReturns.where((saleReturn) {
       final date = saleReturn.createdAt.toLocal();
       final sale = salesById[saleReturn.saleId];
-      return !date.isBefore(start) &&
+      return (!widget.ownSalesOnly || (sale != null && _isOwnSale(sale))) &&
+          !date.isBefore(start) &&
           date.isBefore(end) &&
           (payment == null || saleReturn.refundMethod == payment) &&
           (operatorKey == null ||
@@ -377,7 +408,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Sales history',
+                      widget.ownSalesOnly ? 'My sales' : 'Sales history',
                       style: Theme.of(context).textTheme.headlineSmall,
                     ),
                   ],
@@ -550,7 +581,7 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
                 children: [
                   Expanded(
                     child: Text(
-                      'Net sales · $periodTitle'
+                      '${widget.ownSalesOnly ? 'Your net sales' : 'Net sales'} · $periodTitle'
                       '${operatorKey == null ? '' : ' · ${_operatorLabelForKey(operatorKey!, allSales) ?? 'Operator'}'}',
                       style: Theme.of(context)
                           .textTheme
@@ -617,7 +648,24 @@ class _SalesHistoryScreenState extends State<SalesHistoryScreen> {
               entries: visibleEntries,
               startNumber: pageStart + 1,
               salesById: salesById,
-              onViewSale: showDetails,
+              onViewSale: widget.ownSalesOnly
+                  ? (sale) => showSaleReceipt(
+                        context,
+                        sale,
+                        returnRequestLabel:
+                            returnRequestStatusLabel(widget.store, sale),
+                        onRequestReturn: sale.voided ||
+                                hasPendingReturnRequest(widget.store, sale.id)
+                            ? null
+                            : () => showReturnRequestSheet(
+                                  context,
+                                  widget.store,
+                                  sale,
+                                  requestedById: widget.operatorId,
+                                  requestedByName: widget.operatorName,
+                                ),
+                      )
+                  : showDetails,
               onViewReturn: showReturnDetails,
             ),
           ),

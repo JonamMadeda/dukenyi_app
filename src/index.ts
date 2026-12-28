@@ -84,6 +84,7 @@ type Profile = {
   shopId: string;
   isDeveloper: boolean;
   status: string;
+  mustChangePassword: boolean;
   createdBy: string | null;
   createdAt: unknown;
 };
@@ -97,6 +98,7 @@ function profileRow(r: Record<string, unknown>): Profile {
     shopId: r.shop_id as string,
     isDeveloper: false,
     status: (r.status as string | null) ?? "active",
+    mustChangePassword: r.must_change_password === true,
     createdBy: (r.created_by as string | null) ?? null,
     createdAt: r.created_at,
   };
@@ -113,7 +115,7 @@ function demoAccountAllowlist(): Set<string> {
 
 async function getProfile(userId: string): Promise<Profile | null> {
   const { rows } = await pool.query(
-    "select user_id, email, display_name, role, shop_id, status, created_by, created_at " +
+    "select user_id, email, display_name, role, shop_id, status, must_change_password, created_by, created_at " +
       "from public.app_users where user_id = $1",
     [userId],
   );
@@ -160,6 +162,63 @@ async function requireAdmin(
   const { userId, profile } = await requireProfile(request);
   if (profile.role !== "admin") throw new HttpError(403, "admin_only");
   return { userId, profile };
+}
+
+// Best-effort security audit trail (auth_audit_log). Metadata must never
+// contain passwords or other secrets -- roles/changed-field names only.
+// A failed audit insert is logged but never fails the audited action.
+async function audit(
+  action: string,
+  actorId: string | null,
+  targetId?: string | null,
+  metadata?: Record<string, unknown>,
+): Promise<void> {
+  try {
+    await pool.query(
+      "insert into public.auth_audit_log (actor_id, target_id, action, metadata) " +
+        "values ($1, $2, $3, $4)",
+      [actorId, targetId ?? null, action, JSON.stringify(metadata ?? {})],
+    );
+  } catch (error) {
+    console.error("audit log insert failed", action, error);
+  }
+}
+
+function clientIp(request: Request): string {
+  const forwarded = request.headers.get("x-forwarded-for") ?? "";
+  return (
+    forwarded.split(",")[0].trim() ||
+    request.headers.get("cf-connecting-ip") ||
+    "unknown"
+  );
+}
+
+// DB-backed fixed-window rate limit (stateless Functions cannot share
+// in-memory counters). Throws 429 once `limit` attempts in the current
+// window are exceeded; old windows are pruned opportunistically.
+async function enforceRateLimit(
+  key: string,
+  limit: number,
+  windowMs: number,
+): Promise<void> {
+  const windowStart = new Date(Math.floor(Date.now() / windowMs) * windowMs);
+  const { rows } = await pool.query<{ attempts: number }>(
+    "insert into public.rate_limits (key, window_start, attempts) values ($1, $2, 1) " +
+      "on conflict (key, window_start) do update " +
+      "set attempts = public.rate_limits.attempts + 1 returning attempts",
+    [key, windowStart],
+  );
+  if (Number(rows[0].attempts) > limit) {
+    throw new HttpError(429, "rate_limited");
+  }
+  try {
+    await pool.query(
+      "delete from public.rate_limits where window_start < $1",
+      [new Date(Date.now() - 24 * 60 * 60 * 1000)],
+    );
+  } catch {
+    // Pruning is housekeeping only.
+  }
 }
 
 async function parseJson(request: Request): Promise<Record<string, unknown>> {
@@ -222,6 +281,9 @@ function snapshotCounts(
     "adjustments",
     "closings",
     "counts",
+    "handovers",
+    "returnRequests",
+    "messages",
   ];
   const counts: Record<string, number> = {};
   for (const key of keys) {
@@ -263,6 +325,9 @@ function validateSnapshotData(data: Record<string, unknown>): {
     adjustments: 1_000_000,
     closings: 100_000,
     counts: 100_000,
+    handovers: 100_000,
+    returnRequests: 100_000,
+    messages: 100_000,
   };
   for (const key of Object.keys(limits)) {
     const rows = data[key];
@@ -278,6 +343,9 @@ function validateSnapshotData(data: Record<string, unknown>): {
     "restocks",
     "purchaseOrders",
     "expenses",
+    "handovers",
+    "returnRequests",
+    "messages",
   ]) {
     const rows = data[key];
     if (!Array.isArray(rows)) continue;
@@ -480,6 +548,19 @@ function canonicalizeAttendantSnapshot(
     if (canon[key] !== undefined) {
       data[key] = JSON.parse(JSON.stringify(canon[key]));
     }
+  }
+  // Team records are created on both device tiers (attendant
+  // handovers/return requests, owner messages/decisions): merge by
+  // id, preferring the canonical copy, so neither side's records are
+  // lost when an attendant snapshot is stamped against the canon.
+  for (const key of ["handovers", "returnRequests", "messages"]) {
+    const localRows = asRows(data[key]);
+    const canonRows = asRows(canon[key]);
+    if (localRows.length === 0 && canonRows.length === 0) continue;
+    const byId = new Map<string, RowMap>();
+    for (const row of localRows) byId.set(String(row.id), row);
+    for (const row of canonRows) byId.set(String(row.id), row);
+    data[key] = [...byId.values()];
   }
   if (canon.deletedProductIds !== undefined) {
     data.deletedProductIds = JSON.parse(
@@ -698,6 +779,12 @@ async function authSetUserPassword(
   await authAdminPost("/admin/set-user-password", { userId, newPassword });
 }
 
+// Removes the Neon Auth login itself (not just the app profile) so a
+// deleted user keeps no orphaned credential able to mint tokens.
+async function authRemoveUser(userId: string): Promise<void> {
+  await authAdminPost("/admin/remove-user", { userId });
+}
+
 export default async function handler(request: Request): Promise<Response> {
   const url = new URL(request.url);
   try {
@@ -713,10 +800,12 @@ export default async function handler(request: Request): Promise<Response> {
           "POST /auth/register-owner",
           "POST /auth/register-admin",
           "GET /profile",
+          "POST /profile/change-password",
           "POST /attendants",
           "GET /attendants",
           "PATCH /attendants/:id",
           "GET /admin/overview",
+          "GET /admin/audit-log",
           "GET /admin/sync-health",
           "GET /admin/users",
           "POST /admin/users",
@@ -760,10 +849,11 @@ export default async function handler(request: Request): Promise<Response> {
       const user = await authSignUp(name, email, password);
       const shopId = `shop-${user.id}`;
       await pool.query(
-        "insert into public.app_users (user_id, email, display_name, role, shop_id, created_by) " +
-          "values ($1, $2, $3, 'owner', $4, $5)",
+        "insert into public.app_users (user_id, email, display_name, role, shop_id, must_change_password, created_by) " +
+          "values ($1, $2, $3, 'owner', $4, true, $5)",
         [user.id, email, name, shopId, adminId],
       );
+      await audit("user_created", adminId, user.id, { role: "owner" });
       return jsonResponse(
         request,
         { userId: user.id, email, role: "owner", shopId },
@@ -776,24 +866,113 @@ export default async function handler(request: Request): Promise<Response> {
       return jsonResponse(request, profile);
     }
 
+    if (
+      url.pathname === "/profile/change-password" &&
+      request.method === "POST"
+    ) {
+      // Self-service password change (also the forced first sign-in
+      // rotation for temporary passwords). The caller is proven by JWT;
+      // the *current* password is then verified against Neon Auth using
+      // the profile email (never a client-supplied address) so the
+      // flag cannot be cleared without knowing the old password. The
+      // new password is applied by the service account and never
+      // stored here. Rate-limited because verification is an oracle.
+      const { userId, profile } = await requireProfile(request);
+      await enforceRateLimit(`pwchange:${userId}`, 5, 15 * 60 * 1000);
+      const body = await parseJson(request);
+      const currentPassword =
+        typeof body.currentPassword === "string" ? body.currentPassword : "";
+      const newPassword =
+        typeof body.newPassword === "string" ? body.newPassword : "";
+      if (!currentPassword) throw new HttpError(400, "invalid_body");
+      if (newPassword.length < 8) throw new HttpError(400, "weak_password");
+      if (!authServiceConfigured()) {
+        throw new HttpError(503, "password_change_unavailable");
+      }
+      const base = process.env.NEON_AUTH_BASE_URL;
+      if (!base) throw new HttpError(500, "auth_not_configured");
+      const origin = process.env.APP_ORIGIN ?? "http://127.0.0.1:8080";
+      const verify = await fetch(`${base}/sign-in/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: origin },
+        body: JSON.stringify({
+          email: profile.email,
+          password: currentPassword,
+        }),
+      });
+      if (!verify.ok) {
+        throw new HttpError(401, "invalid_current_password");
+      }
+      await authSetUserPassword(userId, newPassword);
+      await pool.query(
+        "update public.app_users set must_change_password = false where user_id = $1",
+        [userId],
+      );
+      await audit("password_changed", userId, userId, {
+        forced: profile.mustChangePassword,
+      });
+      return jsonResponse(request, { ok: true });
+    }
+
     if (url.pathname === "/auth/register-admin" && request.method === "POST") {
       // Single platform admin, locked to the ADMIN_EMAIL env value.
+      // Bootstrap is first-use only: once an admin profile exists the
+      // endpoint is closed for good (403), and attempts are rate-
+      // limited by IP -- knowing ADMIN_EMAIL after setup grants nothing.
       const { name, email, password } = validateCredentials(await parseJson(request));
       const adminEmail = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
       if (!adminEmail || email !== adminEmail) {
         throw new HttpError(403, "admin_not_permitted");
       }
+      const existingAdmin = await pool.query(
+        "select user_id from public.app_users where role = 'admin' limit 1",
+      );
+      if (existingAdmin.rows.length > 0) {
+        throw new HttpError(403, "admin_exists");
+      }
+      await enforceRateLimit(
+        `register-admin:${clientIp(request)}`,
+        5,
+        60 * 60 * 1000,
+      );
       const user = await authSignUp(name, email, password);
       await pool.query(
         "insert into public.app_users (user_id, email, display_name, role, shop_id, created_by) " +
           "values ($1, $2, $3, 'admin', 'platform-admin', null)",
         [user.id, email, name],
       );
+      await audit("admin_created", user.id, user.id, { role: "admin" });
       return jsonResponse(
         request,
         { userId: user.id, email, role: "admin", shopId: "platform-admin" },
         201,
       );
+    }
+
+    if (url.pathname === "/admin/audit-log" && request.method === "GET") {
+      await requireAdmin(request);
+      const limitParam = Number(url.searchParams.get("limit") ?? "100");
+      const limit = Number.isFinite(limitParam)
+        ? Math.min(500, Math.max(1, Math.floor(limitParam)))
+        : 100;
+      const { rows } = await pool.query(
+        "select id, actor_id, target_id, action, metadata, created_at " +
+          "from public.auth_audit_log order by created_at desc, id desc limit $1",
+        [limit],
+      );
+      return jsonResponse(request, {
+        entries: (rows as Record<string, unknown>[]).map((r) => ({
+          id: r.id,
+          actorId: r.actor_id,
+          targetId: r.target_id,
+          action: r.action,
+          metadata: r.metadata,
+          createdAt:
+            r.created_at instanceof Date
+              ? r.created_at.toISOString()
+              : r.created_at,
+        })),
+      });
     }
 
     if (url.pathname === "/admin/overview" && request.method === "GET") {
@@ -807,7 +986,7 @@ export default async function handler(request: Request): Promise<Response> {
       const shopsRes = await pool.query(
         "select count(distinct shop_id)::int as n from public.app_users where role = 'owner'");
       const recentUsersRes = await pool.query(
-        "select user_id, email, display_name, role, shop_id, status, created_by, created_at " +
+        "select user_id, email, display_name, role, shop_id, status, must_change_password, created_by, created_at " +
         "from public.app_users order by created_at desc limit 10");
       // Privacy: admins see platform/user counts only -- never shop
       // sales, revenue, or any recorded shop data. There is no admin
@@ -862,11 +1041,11 @@ export default async function handler(request: Request): Promise<Response> {
       }
       const { rows } = roleFilter
         ? await pool.query(
-            "select user_id, email, display_name, role, shop_id, status, created_by, created_at " +
+            "select user_id, email, display_name, role, shop_id, status, must_change_password, created_by, created_at " +
             "from public.app_users where role = $1 order by created_at desc limit 500",
             [roleFilter])
         : await pool.query(
-            "select user_id, email, display_name, role, shop_id, status, created_by, created_at " +
+            "select user_id, email, display_name, role, shop_id, status, must_change_password, created_by, created_at " +
             "from public.app_users order by created_at desc limit 500");
       return jsonResponse(request, {
         users: (rows as Record<string, unknown>[]).map(profileRow),
@@ -898,10 +1077,11 @@ export default async function handler(request: Request): Promise<Response> {
       const user = await authSignUp(name, email, password);
       if (role === "owner") shopId = `shop-${user.id}`;
       await pool.query(
-        "insert into public.app_users (user_id, email, display_name, role, shop_id, created_by) " +
-          "values ($1, $2, $3, $4, $5, $6)",
+        "insert into public.app_users (user_id, email, display_name, role, shop_id, must_change_password, created_by) " +
+          "values ($1, $2, $3, $4, $5, true, $6)",
         [user.id, email, name, role, shopId, adminId],
       );
+      await audit("user_created", adminId, user.id, { role });
       return jsonResponse(
         request,
         { userId: user.id, email, role, shopId },
@@ -920,12 +1100,14 @@ export default async function handler(request: Request): Promise<Response> {
       const body = await parseJson(request);
       const sets: string[] = [];
       const params: unknown[] = [];
+      const changedFields: string[] = [];
       if (body.displayName !== undefined) {
         if (typeof body.displayName !== "string" || !body.displayName.trim() || body.displayName.length > 100) {
           throw new HttpError(400, "invalid_body");
         }
         params.push(body.displayName.trim());
         sets.push(`display_name = $${params.length}`);
+        changedFields.push("displayName");
       }
       if (body.role !== undefined) {
         if (body.role !== "owner" && body.role !== "attendant") {
@@ -933,6 +1115,7 @@ export default async function handler(request: Request): Promise<Response> {
         }
         params.push(body.role);
         sets.push(`role = $${params.length}`);
+        changedFields.push("role");
       }
       if (body.status !== undefined) {
         if (body.status !== "active" && body.status !== "suspended") {
@@ -940,12 +1123,14 @@ export default async function handler(request: Request): Promise<Response> {
         }
         params.push(body.status);
         sets.push(`status = $${params.length}`);
+        changedFields.push("status");
       }
       if (sets.length === 0) throw new HttpError(400, "invalid_body");
       params.push(targetId);
       await pool.query(
         `update public.app_users set ${sets.join(", ")} where user_id = $${params.length}`,
         params);
+      await audit("user_updated", callerId, targetId, { fields: changedFields });
       return jsonResponse(request, await getProfile(targetId));
     }
 
@@ -957,7 +1142,23 @@ export default async function handler(request: Request): Promise<Response> {
       const target = await getProfile(targetId);
       if (!target) throw new HttpError(404, "user_not_found");
       if (target.role === "admin") throw new HttpError(403, "cannot_modify_admin");
+      // Best effort: also remove the Neon Auth login so no orphaned
+      // credential remains able to mint tokens. The profile deletion
+      // below revokes app access regardless of the Auth outcome.
+      let authRemoved = false;
+      if (authServiceConfigured()) {
+        try {
+          await authRemoveUser(targetId);
+          authRemoved = true;
+        } catch (error) {
+          console.error("auth user removal failed", targetId, error);
+        }
+      }
       await pool.query("delete from public.app_users where user_id = $1", [targetId]);
+      await audit("user_deleted", callerId, targetId, {
+        role: target.role,
+        authRemoved,
+      });
       return jsonResponse(request, { ok: true, deletedUserId: targetId });
     }
 
@@ -967,10 +1168,13 @@ export default async function handler(request: Request): Promise<Response> {
       const { name, email, password } = validateCredentials(await parseJson(request));
       const user = await authSignUp(name, email, password);
       await pool.query(
-        "insert into public.app_users (user_id, email, display_name, role, shop_id, created_by) " +
-          "values ($1, $2, $3, 'attendant', $4, $5)",
+        "insert into public.app_users (user_id, email, display_name, role, shop_id, must_change_password, created_by) " +
+          "values ($1, $2, $3, 'attendant', $4, true, $5)",
         [user.id, email, name, profile.shopId, profile.userId],
       );
+      await audit("attendant_created", profile.userId, user.id, {
+        role: "attendant",
+      });
       return jsonResponse(
         request,
         {
@@ -987,7 +1191,7 @@ export default async function handler(request: Request): Promise<Response> {
       const { profile } = await requireProfile(request);
       if (profile.role !== "owner") throw new HttpError(403, "owner_only");
       const { rows } = await pool.query(
-        "select user_id, email, display_name, role, shop_id, status, created_by, created_at " +
+        "select user_id, email, display_name, role, shop_id, status, must_change_password, created_by, created_at " +
           "from public.app_users where shop_id = $1 and role = 'attendant' order by created_at",
         [profile.shopId],
       );
@@ -996,6 +1200,7 @@ export default async function handler(request: Request): Promise<Response> {
         email: r.email,
         displayName: r.display_name,
         status: r.status,
+        mustChangePassword: r.must_change_password === true,
         createdAt: r.created_at,
       }));
       return jsonResponse(request, { attendants });
@@ -1104,17 +1309,28 @@ export default async function handler(request: Request): Promise<Response> {
       }
       const sets: string[] = [];
       const params: unknown[] = [];
+      const changedFields: string[] = [];
       if (displayName !== undefined) {
         params.push(displayName);
         sets.push(`display_name = $${params.length}`);
+        changedFields.push("displayName");
       }
       if (email !== undefined) {
         params.push(email);
         sets.push(`email = $${params.length}`);
+        changedFields.push("email");
       }
       if (status !== undefined) {
         params.push(status);
         sets.push(`status = $${params.length}`);
+        changedFields.push("status");
+      }
+      if (password !== undefined) {
+        // An owner-set password is a temporary credential the attendant
+        // must rotate at next sign-in.
+        params.push(true);
+        sets.push(`must_change_password = $${params.length}`);
+        changedFields.push("password");
       }
       if (sets.length > 0) {
         params.push(targetId);
@@ -1123,6 +1339,9 @@ export default async function handler(request: Request): Promise<Response> {
           params,
         );
       }
+      await audit("attendant_updated", profile.userId, targetId, {
+        fields: changedFields,
+      });
       return jsonResponse(request, await getProfile(targetId));
     }
 
@@ -1160,6 +1379,10 @@ export default async function handler(request: Request): Promise<Response> {
         "stockAdjusted",
         "closingRecorded",
         "countRecorded",
+        "handoverRecorded",
+        "returnRequestCreated",
+        "returnRequestDecided",
+        "messageCreated",
       ]);
       type ValidEvent = {
         eventId: string;
@@ -1222,7 +1445,11 @@ export default async function handler(request: Request): Promise<Response> {
       if (
         profile.role !== "owner" &&
         events.some(
-          (e) => e.type === "productUpserted" || e.type === "productDeleted",
+          (e) =>
+            e.type === "productUpserted" ||
+            e.type === "productDeleted" ||
+            e.type === "messageCreated" ||
+            e.type === "returnRequestDecided",
         )
       ) {
         throw new HttpError(403, "product_events_owner_only");
@@ -1232,7 +1459,12 @@ export default async function handler(request: Request): Promise<Response> {
       // the stored snapshot/profile, never trusted from the client
       // (whose copy of the data is redacted — see above).
       if (profile.role === "attendant") {
-        const allowed = new Set(["saleCreated", "purchaseOrderCreated"]);
+        const allowed = new Set([
+          "saleCreated",
+          "purchaseOrderCreated",
+          "handoverRecorded",
+          "returnRequestCreated",
+        ]);
         if (events.some((e) => !allowed.has(e.type))) {
           throw new HttpError(403, "attendant_event_not_allowed");
         }
@@ -1259,6 +1491,15 @@ export default async function handler(request: Request): Promise<Response> {
           } else if (e.type === "purchaseOrderCreated") {
             e.payload.buyingPrice = 0;
             e.payload.actorRole = "attendant";
+          } else if (e.type === "handoverRecorded") {
+            // Stamp identity from the profile, never the client copy.
+            e.payload.operatorId = userId;
+            e.payload.operatorName =
+              profile.displayName ?? profile.email;
+          } else if (e.type === "returnRequestCreated") {
+            e.payload.requestedById = userId;
+            e.payload.requestedByName =
+              profile.displayName ?? profile.email;
           }
         }
       }

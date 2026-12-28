@@ -26,16 +26,44 @@ String _receiptDate(DateTime date) =>
 String _receiptTime(DateTime date) =>
     '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
 
-Future<void> showSaleReceipt(BuildContext context, Sale sale) =>
+Future<void> showSaleReceipt(
+  BuildContext context,
+  Sale sale, {
+  VoidCallback? onNewSale,
+  String? returnRequestLabel,
+  VoidCallback? onRequestReturn,
+}) =>
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => SaleReceiptSheet(sale: sale),
+      builder: (context) => SaleReceiptSheet(
+        sale: sale,
+        onNewSale: onNewSale,
+        returnRequestLabel: returnRequestLabel,
+        onRequestReturn: onRequestReturn,
+      ),
     );
 
 class SaleReceiptSheet extends StatelessWidget {
   final Sale sale;
-  const SaleReceiptSheet({super.key, required this.sale});
+
+  /// When shown right after checkout, offers a "New sale" next step
+  /// that closes the receipt back to an empty POS.
+  final VoidCallback? onNewSale;
+
+  /// Return-request status for this sale, when any exists.
+  final String? returnRequestLabel;
+
+  /// Attendant-only: starts a return request for this sale.
+  final VoidCallback? onRequestReturn;
+
+  const SaleReceiptSheet({
+    super.key,
+    required this.sale,
+    this.onNewSale,
+    this.returnRequestLabel,
+    this.onRequestReturn,
+  });
 
   String get receiptText {
     final lines = <String>[
@@ -127,24 +155,76 @@ class SaleReceiptSheet extends StatelessWidget {
               if (sale.discountReason != null)
                 Text('Discount reason · ${sale.discountReason}'),
               Text('Served by · ${sale.operatorName ?? sale.role.name}'),
+              if (returnRequestLabel != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: DukenyiColors.surface,
+                    border: Border.all(color: DukenyiColors.border),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(children: [
+                    const Icon(Icons.assignment_return_outlined,
+                        size: 18, color: DukenyiColors.primary),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(returnRequestLabel!)),
+                  ]),
+                ),
+              ],
               const SizedBox(height: 16),
               FilledButton.icon(
-                onPressed: () async {
-                  await Clipboard.setData(ClipboardData(text: receiptText));
-                  if (context.mounted) {
-                    showSuccess(
-                      context,
+                onPressed: () => shareText(
+                  context,
+                  receiptText,
+                  subject: 'Sale receipt ${sale.reference}',
+                  fallbackMessage:
                       'Receipt copied. Paste it into a message to share.',
-                    );
-                  }
-                },
-                icon: const Icon(Icons.copy),
-                label: const Text('Copy receipt to share'),
+                ),
+                icon: const Icon(Icons.share_outlined),
+                label: const Text('Share receipt'),
                 style: FilledButton.styleFrom(
                   backgroundColor: DukenyiColors.primary,
                 ),
               ),
-              const SizedBox(height: 8),
+              if (onNewSale != null) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    onNewSale!();
+                  },
+                  icon: const Icon(Icons.point_of_sale),
+                  label: const Text('New sale'),
+                ),
+              ],
+              if (onRequestReturn != null) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    onRequestReturn!();
+                  },
+                  icon: const Icon(Icons.assignment_return_outlined),
+                  label: const Text('Request a return'),
+                ),
+              ],
+              const SizedBox(height: 4),
+              Center(
+                child: TextButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: receiptText));
+                    if (context.mounted) {
+                      showSuccess(
+                        context,
+                        'Receipt copied. Paste it into a message to share.',
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.copy, size: 18),
+                  label: const Text('Copy receipt to share'),
+                ),
+              ),
               const Center(child: Text('Thank you for shopping with us.')),
             ],
           ),

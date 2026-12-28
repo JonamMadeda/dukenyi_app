@@ -6,6 +6,8 @@ import '../sync/shop_sync_service.dart';
 import '../widgets/common.dart';
 import 'attendant_accounts_screen.dart';
 import 'daily_tools_screen.dart';
+import 'messages_screen.dart';
+import 'return_requests_screen.dart';
 
 /// Owner shop-management hub, opened from the top-bar menu (not buried in
 /// the account page). Lists the shop tools; each opens its own page in
@@ -18,6 +20,8 @@ class ShopToolsScreen extends StatelessWidget {
   final String? shopId;
   final bool demoData;
   final bool showAttendantTools;
+  final String? ownerOperatorId;
+  final String? ownerOperatorName;
 
   const ShopToolsScreen({
     super.key,
@@ -27,6 +31,8 @@ class ShopToolsScreen extends StatelessWidget {
     this.shopId,
     this.demoData = false,
     this.showAttendantTools = false,
+    this.ownerOperatorId,
+    this.ownerOperatorName,
   });
 
   /// Pushes a tool page; when it pops with `true` (it saved something),
@@ -79,6 +85,31 @@ class ShopToolsScreen extends StatelessWidget {
                 'Create and manage attendant logins',
                 () => _push(context, AttendantAccountsScreen(api: neonApi!)),
               ),
+            _toolTile(
+              Icons.assignment_return_outlined,
+              'Return requests',
+              store.returnRequests.any((r) => r.isPending)
+                  ? 'Attendant requests waiting for your decision'
+                  : 'Approve or decline attendant return requests',
+              () => _push(
+                context,
+                ReturnRequestsScreen(
+                  store: store,
+                  decidedById: ownerOperatorId,
+                  decidedByName: ownerOperatorName,
+                ),
+              ),
+            ),
+            _toolTile(
+              Icons.message_outlined,
+              'Message attendants',
+              'Send announcements to attendant phones',
+              () => _push(
+                context,
+                OwnerMessagesScreen(
+                    store: store, authorName: ownerOperatorName),
+              ),
+            ),
             _toolTile(
               Icons.inventory_2_outlined,
               'Restock checklist',

@@ -14,6 +14,12 @@ class SummaryScreen extends StatefulWidget {
   final VoidCallback? onViewSales;
   final VoidCallback? onViewPos;
   final VoidCallback? onViewStock;
+
+  /// Attendant-only: open My Sales, and open Stock with a filter.
+  final VoidCallback? onViewMySales;
+  final VoidCallback? onViewHandover;
+  final void Function(AttendantStockFilter)? onViewStockFilter;
+  final Future<void> Function()? onSyncNow;
   final Future<void> Function()? onRefresh;
 
   /// Signed-in operator, used only to scope the attendant dashboard to
@@ -30,6 +36,10 @@ class SummaryScreen extends StatefulWidget {
     this.onViewSales,
     this.onViewPos,
     this.onViewStock,
+    this.onViewMySales,
+    this.onViewHandover,
+    this.onViewStockFilter,
+    this.onSyncNow,
     this.onRefresh,
     this.operatorId,
     this.operatorName,
@@ -63,7 +73,10 @@ class _SummaryScreenState extends State<SummaryScreen> {
       return AttendantDashboard(
           store: widget.store,
           onViewPos: widget.onViewPos,
-          onViewStock: widget.onViewStock,
+          onViewMySales: widget.onViewMySales,
+          onViewHandover: widget.onViewHandover,
+          onViewStockFilter: widget.onViewStockFilter,
+          onSyncNow: widget.onSyncNow,
           onRefresh: widget.onRefresh,
           operatorId: widget.operatorId,
           operatorName: widget.operatorName,

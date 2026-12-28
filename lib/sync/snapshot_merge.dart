@@ -6,6 +6,7 @@ import '../models/purchase_order.dart';
 import '../models/restock.dart';
 import '../models/sale.dart';
 import '../models/stock_movement.dart';
+import '../models/team_records.dart';
 
 /// Merges two shop snapshots (e.g. this phone and the latest cloud copy)
 /// without losing records from either side:
@@ -142,6 +143,31 @@ ShopSnapshot mergeShopSnapshots(ShopSnapshot local, ShopSnapshot remote) {
   final mergedClosings = _mergeClosings(local.closings, remote.closings);
   final mergedCounts = _unionById<StockCountRecord>(
       local.counts, remote.counts, (x) => x.id, (a, b) => a);
+  final mergedHandovers = _unionById<HandoverRecord>(
+      local.handovers, remote.handovers, (x) => x.id, (a, b) => a);
+  final mergedMessages = _unionById<ShopMessage>(
+      local.messages, remote.messages, (x) => x.id, (a, b) => a);
+  final mergedReturnRequests = _unionById<ReturnRequest>(
+    local.returnRequests,
+    remote.returnRequests,
+    (x) => x.id,
+    (a, b) {
+      // A decided copy always wins over a still-pending one (the
+      // owner's decision must not be resurrected as pending); between
+      // two decisions keep the later one.
+      if (a.status == ReturnRequestStatus.pending &&
+          b.status != ReturnRequestStatus.pending) {
+        return b;
+      }
+      if (b.status == ReturnRequestStatus.pending &&
+          a.status != ReturnRequestStatus.pending) {
+        return a;
+      }
+      final aAt = a.decidedAt ?? a.createdAt;
+      final bAt = b.decidedAt ?? b.createdAt;
+      return aAt.compareTo(bAt) >= 0 ? a : b;
+    },
+  );
 
   int movementDelta(ShopSnapshot snapshot, String productId) {
     var delta = 0;
@@ -279,6 +305,9 @@ ShopSnapshot mergeShopSnapshots(ShopSnapshot local, ShopSnapshot remote) {
     adjustments: mergedAdjustments,
     closings: mergedClosings,
     counts: mergedCounts,
+    handovers: mergedHandovers,
+    returnRequests: mergedReturnRequests,
+    messages: mergedMessages,
     deletedProductIds: tombstones.toList()..sort(),
   );
   merged.validate();

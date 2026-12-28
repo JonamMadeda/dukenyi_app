@@ -11,6 +11,7 @@ import '../models/dailysummary.dart';
 import '../models/expense.dart';
 import '../models/stock_movement.dart';
 import '../models/daily_tools.dart';
+import '../models/team_records.dart';
 import '../data/ids.dart';
 import '../data/shop_snapshot.dart';
 import '../sync/shop_event.dart';
@@ -27,6 +28,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   final List<StockAdjustment> _adjustments = [];
   final List<ClosingRecord> _closings = [];
   final List<StockCountRecord> _counts = [];
+  final List<HandoverRecord> _handovers = [];
+  final List<ReturnRequest> _returnRequests = [];
+  final List<ShopMessage> _messages = [];
   @override
   Future<void> flush() async {}
 
@@ -40,6 +44,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     List<StockAdjustment> adjustments = const [],
     List<ClosingRecord> closings = const [],
     List<StockCountRecord> counts = const [],
+    List<HandoverRecord> handovers = const [],
+    List<ReturnRequest> returnRequests = const [],
+    List<ShopMessage> messages = const [],
     List<String> deletedProductIds = const [],
     bool migrateStockLedger = false,
   }) {
@@ -59,6 +66,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         .addAll(adjustments.where((a) => !tombstones.contains(a.productId)));
     _closings.addAll(closings);
     _counts.addAll(counts);
+    _handovers.addAll(handovers);
+    _returnRequests.addAll(returnRequests);
+    _messages.addAll(messages);
     if (migrateStockLedger) _ensureOpeningBalances();
   }
 
@@ -143,6 +153,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   List<StockAdjustment>? _adjustmentsCache;
   List<ClosingRecord>? _closingsCache;
   List<StockCountRecord>? _countsCache;
+  List<HandoverRecord>? _handoversCache;
+  List<ReturnRequest>? _returnRequestsCache;
+  List<ShopMessage>? _messagesCache;
   Map<String, int>? _ledgerBalanceCache;
 
   void _invalidateDerivedCaches() {
@@ -155,6 +168,9 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     _adjustmentsCache = null;
     _closingsCache = null;
     _countsCache = null;
+    _handoversCache = null;
+    _returnRequestsCache = null;
+    _messagesCache = null;
     _ledgerBalanceCache = null;
   }
 
@@ -203,6 +219,22 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   List<StockCountRecord> get stockCounts => _countsCache ??= List.unmodifiable(
         List<StockCountRecord>.of(_counts)
           ..sort((a, b) => b.date.compareTo(a.date)),
+      );
+  @override
+  List<HandoverRecord> get handovers => _handoversCache ??= List.unmodifiable(
+        List<HandoverRecord>.of(_handovers)
+          ..sort((a, b) => b.recordedAt.compareTo(a.recordedAt)),
+      );
+  @override
+  List<ReturnRequest> get returnRequests =>
+      _returnRequestsCache ??= List.unmodifiable(
+        List<ReturnRequest>.of(_returnRequests)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+      );
+  @override
+  List<ShopMessage> get messages => _messagesCache ??= List.unmodifiable(
+        List<ShopMessage>.of(_messages)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
       );
 
   // --- Event journal ---
@@ -624,6 +656,35 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
               }
             }
           }
+        case ShopEventType.handoverRecorded:
+          final handover = handoverFromRow(event.payload);
+          final hIndex = _handovers.indexWhere((h) => h.id == handover.id);
+          if (hIndex >= 0) {
+            _handovers[hIndex] = handover;
+          } else {
+            _handovers.add(handover);
+          }
+        case ShopEventType.returnRequestCreated:
+          final request = returnRequestFromRow(event.payload);
+          final rIndex = _returnRequests.indexWhere((r) => r.id == request.id);
+          if (rIndex < 0) {
+            _returnRequests.add(request);
+          } else if (_returnRequests[rIndex].isPending) {
+            _returnRequests[rIndex] = request;
+          }
+        case ShopEventType.returnRequestDecided:
+          final decided = returnRequestFromRow(event.payload);
+          final dIndex = _returnRequests.indexWhere((r) => r.id == decided.id);
+          if (dIndex >= 0) {
+            _returnRequests[dIndex] = decided;
+          } else {
+            _returnRequests.add(decided);
+          }
+        case ShopEventType.messageCreated:
+          final message = messageFromRow(event.payload);
+          if (!_messages.any((m) => m.id == message.id)) {
+            _messages.add(message);
+          }
       }
     } finally {
       _applyingRemote = false;
@@ -696,6 +757,12 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
         adjustments: List.of(_adjustments),
         closings: List.of(_closings),
         counts: List.of(_counts),
+        handovers: List.of(_handovers)
+          ..sort((a, b) => b.recordedAt.compareTo(a.recordedAt)),
+        returnRequests: List.of(_returnRequests)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+        messages: List.of(_messages)
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
         deletedProductIds: _deletedProductAt.keys.toList()..sort(),
       );
 
@@ -733,6 +800,15 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     _counts
       ..clear()
       ..addAll(copy.counts);
+    _handovers
+      ..clear()
+      ..addAll(copy.handovers);
+    _returnRequests
+      ..clear()
+      ..addAll(copy.returnRequests);
+    _messages
+      ..clear()
+      ..addAll(copy.messages);
     // A restored snapshot re-baselines the shop: the journal that led to
     // the previous state no longer applies to these records.
     _clearJournal();
@@ -790,6 +866,98 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     }
     _emit(ShopEventType.closingRecorded, record.id, closingRow(record));
     notifyListeners();
+  }
+
+  @override
+  HandoverRecord recordHandover({
+    String? operatorId,
+    String? operatorName,
+    required int openingFloat,
+    required int declaredCash,
+    String note = '',
+  }) {
+    if (openingFloat < 0 || declaredCash < 0) {
+      throw ArgumentError('Enter valid cash amounts.');
+    }
+    final cleanNote = note.trim();
+    if (cleanNote.length > 200) {
+      throw ArgumentError('Note must be 200 characters or fewer.');
+    }
+    final now = DateTime.now();
+    final day = DateTime(now.year, now.month, now.day);
+    bool isOwn(Sale sale) => operatorId != null
+        ? sale.operatorId == operatorId
+        : sale.role == UserRole.attendant && sale.operatorId == null;
+    bool sameOperator(HandoverRecord h) => operatorId != null
+        ? h.operatorId == operatorId
+        : h.operatorId == null && h.operatorName == operatorName;
+    if (_handovers.any((h) =>
+        sameOperator(h) &&
+        h.day.year == day.year &&
+        h.day.month == day.month &&
+        h.day.day == day.day)) {
+      throw ArgumentError(
+          'Handover already recorded today. Ask the owner if it needs correcting.');
+    }
+    final ownSaleIds = {
+      for (final s in _sales)
+        if (isOwn(s)) s.id,
+    };
+    var expectedCash = 0;
+    var expectedMpesa = 0;
+    for (final s in _sales.where(
+        (s) => isOwn(s) && !s.voided && !s.createdAt.toLocal().isBefore(day))) {
+      if (s.paymentMethod == PaymentMethod.cash) {
+        expectedCash += s.total;
+      } else {
+        expectedMpesa += s.total;
+      }
+    }
+    for (final r in _saleReturns.where((r) =>
+        ownSaleIds.contains(r.saleId) &&
+        !r.createdAt.toLocal().isBefore(day))) {
+      if (r.refundMethod == PaymentMethod.cash) {
+        expectedCash -= r.refundTotal;
+      } else {
+        expectedMpesa -= r.refundTotal;
+      }
+    }
+    final record = HandoverRecord(
+      id: newId(),
+      operatorId: operatorId,
+      operatorName:
+          operatorName?.trim().isEmpty == true ? null : operatorName?.trim(),
+      day: day,
+      recordedAt: now,
+      expectedCash: expectedCash,
+      expectedMpesa: expectedMpesa,
+      openingFloat: openingFloat,
+      declaredCash: declaredCash,
+      note: cleanNote,
+    );
+    _handovers.add(record);
+    _emit(ShopEventType.handoverRecorded, record.id, handoverRow(record));
+    notifyListeners();
+    return record;
+  }
+
+  @override
+  ShopMessage createMessage(String text, {String? authorName}) {
+    final clean = text.trim();
+    if (clean.isEmpty || clean.length > 500) {
+      throw ArgumentError('Enter a message up to 500 characters.');
+    }
+    final message = ShopMessage(
+      id: newId(),
+      text: clean,
+      authorName:
+          authorName?.trim().isEmpty == true ? null : authorName?.trim(),
+      createdAt: DateTime.now(),
+    );
+    _messages.add(message);
+    _emit(ShopEventType.messageCreated, message.id, messageRow(message));
+    notifyListeners();
+    return message;
   }
 
   @override
@@ -1455,6 +1623,136 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
   }
 
   @override
+  ReturnRequest createReturnRequest(
+    String saleId,
+    Map<String, int> quantities, {
+    required Map<String, bool> restockByProduct,
+    required String reason,
+    required PaymentMethod refundMethod,
+    String? requestedById,
+    String? requestedByName,
+  }) {
+    final saleIndex = _sales.indexWhere((sale) => sale.id == saleId);
+    if (saleIndex < 0) throw ArgumentError('Sale not found.');
+    final sale = _sales[saleIndex];
+    if (sale.voided) throw ArgumentError('A voided sale cannot be returned.');
+    if (quantities.isEmpty) throw ArgumentError('Select items to return.');
+    final cleanReason = reason.trim();
+    if (cleanReason.isEmpty || cleanReason.length > 200) {
+      throw ArgumentError('Enter a reason up to 200 characters.');
+    }
+    if (_returnRequests.any((r) => r.saleId == saleId && r.isPending)) {
+      throw ArgumentError(
+          'A return request for this sale is already waiting for the owner.');
+    }
+    final committed = <String, int>{};
+    for (final oldReturn in _saleReturns.where((r) => r.saleId == saleId)) {
+      for (final item in oldReturn.items) {
+        committed.update(
+          item.productId,
+          (quantity) => quantity + item.quantity,
+          ifAbsent: () => item.quantity,
+        );
+      }
+    }
+    final items = <ReturnRequestItem>[];
+    for (final entry in quantities.entries) {
+      final item = sale.items.firstWhere(
+        (line) => line.productId == entry.key,
+        orElse: () => throw ArgumentError('This item was not in the sale.'),
+      );
+      final quantity = entry.value;
+      final alreadyCommitted = committed[item.productId] ?? 0;
+      if (quantity <= 0 || alreadyCommitted + quantity > item.quantity) {
+        throw ArgumentError('Return quantity exceeds the amount sold.');
+      }
+      final shouldRestock = restockByProduct[item.productId] == true;
+      if (shouldRestock && !_products.any((p) => p.id == item.productId)) {
+        throw ArgumentError('Cannot restock a product that no longer exists.');
+      }
+      items.add(ReturnRequestItem(
+        productId: item.productId,
+        productName: item.productName,
+        quantity: quantity,
+        sellingPriceAtSale: item.sellingPriceAtSale,
+        restocked: shouldRestock,
+      ));
+    }
+    final request = ReturnRequest(
+      id: newId(),
+      saleId: saleId,
+      saleReference: sale.reference,
+      items: items,
+      reason: cleanReason,
+      refundMethod: refundMethod,
+      requestedById: requestedById,
+      requestedByName: requestedByName?.trim().isEmpty == true
+          ? null
+          : requestedByName?.trim(),
+      createdAt: DateTime.now(),
+    );
+    _returnRequests.add(request);
+    _emit(ShopEventType.returnRequestCreated, request.id,
+        returnRequestRow(request));
+    notifyListeners();
+    return request;
+  }
+
+  @override
+  ReturnRequest decideReturnRequest(
+    String requestId, {
+    required bool approve,
+    String? decisionNote,
+    String? actorId,
+    String? actorName,
+  }) {
+    final index = _returnRequests.indexWhere((r) => r.id == requestId);
+    if (index < 0) throw ArgumentError('Return request not found.');
+    final request = _returnRequests[index];
+    if (!request.isPending) {
+      throw ArgumentError('This request has already been decided.');
+    }
+    final cleanNote = decisionNote?.trim() ?? '';
+    if (cleanNote.length > 200) {
+      throw ArgumentError('Note must be 200 characters or fewer.');
+    }
+    String? resultingReturnId;
+    if (approve) {
+      final saleReturn = recordSaleReturn(
+        request.saleId,
+        {for (final item in request.items) item.productId: item.quantity},
+        restockByProduct: {
+          for (final item in request.items) item.productId: item.restocked,
+        },
+        reason: request.reason,
+        refundMethod: request.refundMethod,
+        actorId: actorId,
+        actorName: actorName,
+        actorRole: UserRole.owner,
+      );
+      resultingReturnId = saleReturn.id;
+    }
+    final decided = request.copyWith(
+      status:
+          approve ? ReturnRequestStatus.approved : ReturnRequestStatus.rejected,
+      decidedById: actorId,
+      decidedByName:
+          actorName?.trim().isEmpty == true ? null : actorName?.trim(),
+      decisionNote: cleanNote.isEmpty ? null : cleanNote,
+      decidedAt: DateTime.now(),
+      resultingReturnId: resultingReturnId,
+    );
+    // Re-find: approving recorded a return (and notified), which does
+    // not reorder _returnRequests, but stay defensive about indices.
+    final decidedIndex = _returnRequests.indexWhere((r) => r.id == requestId);
+    _returnRequests[decidedIndex] = decided;
+    _emit(ShopEventType.returnRequestDecided, decided.id,
+        returnRequestRow(decided));
+    notifyListeners();
+    return decided;
+  }
+
+  @override
   void recordRestock(String id, int quantity, int buyingPrice,
       {String actorRole = 'owner'}) {
     if (quantity <= 0 || buyingPrice < 0) {
@@ -1485,10 +1783,14 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
     int buyingPrice, {
     DateTime? expectedAt,
     String actorRole = 'owner',
+    String note = '',
   }) {
     if (supplier.trim().isEmpty || quantity <= 0 || buyingPrice < 0) {
       throw ArgumentError(
           'Enter a supplier, positive quantity and valid unit cost.');
+    }
+    if (note.trim().length > 200) {
+      throw ArgumentError('Note must be 200 characters or fewer.');
     }
     final product = _product(productId);
     final today = DateTime.now();
@@ -1508,6 +1810,7 @@ class LocalShopStore extends ChangeNotifier implements ShopStore {
       createdAt: DateTime.now(),
       expectedAt: expectedAt,
       actorRole: actorRole,
+      note: note.trim(),
     );
     _purchaseOrders.add(order);
     _emit(

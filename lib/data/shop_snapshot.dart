@@ -7,6 +7,7 @@ import '../models/purchase_order.dart';
 import '../models/expense.dart';
 import '../models/stock_movement.dart';
 import '../models/daily_tools.dart';
+import '../models/team_records.dart';
 import '../models/userrole.dart';
 
 typedef JsonMap = Map<String, Object?>;
@@ -23,6 +24,9 @@ class ShopSnapshot {
   final List<StockAdjustment> adjustments;
   final List<ClosingRecord> closings;
   final List<StockCountRecord> counts;
+  final List<HandoverRecord> handovers;
+  final List<ReturnRequest> returnRequests;
+  final List<ShopMessage> messages;
 
   /// Tombstones of owner-deleted products. Carried in snapshots so a
   /// union-merge during bootstrap cannot resurrect a product whose
@@ -40,6 +44,9 @@ class ShopSnapshot {
     this.adjustments = const [],
     this.closings = const [],
     this.counts = const [],
+    this.handovers = const [],
+    this.returnRequests = const [],
+    this.messages = const [],
     this.deletedProductIds = const [],
   });
 
@@ -149,6 +156,7 @@ class ShopSnapshot {
               'expectedAt': o.expectedAt?.toIso8601String(),
               'cancelled': o.cancelled,
               'actorRole': o.actorRole,
+              'note': o.note,
             }
         ],
         'expenses': [
@@ -202,6 +210,62 @@ class ShopSnapshot {
                     'actual': l.actual,
                   }
               ],
+            }
+        ],
+        'handovers': [
+          for (final h in handovers)
+            {
+              'id': h.id,
+              if (h.operatorId != null) 'operatorId': h.operatorId,
+              if (h.operatorName != null) 'operatorName': h.operatorName,
+              'day': h.day.toIso8601String(),
+              'date': h.recordedAt.toIso8601String(),
+              'expectedCash': h.expectedCash,
+              'expectedMpesa': h.expectedMpesa,
+              'openingFloat': h.openingFloat,
+              'declaredCash': h.declaredCash,
+              'note': h.note,
+            }
+        ],
+        'returnRequests': [
+          for (final r in returnRequests)
+            {
+              'id': r.id,
+              'saleId': r.saleId,
+              'reference': r.saleReference,
+              'reason': r.reason,
+              'refundMethod': r.refundMethod.name,
+              'status': r.status.name,
+              if (r.requestedById != null) 'requestedById': r.requestedById,
+              if (r.requestedByName != null)
+                'requestedByName': r.requestedByName,
+              'date': r.createdAt.toIso8601String(),
+              if (r.decidedById != null) 'decidedById': r.decidedById,
+              if (r.decidedByName != null) 'decidedByName': r.decidedByName,
+              if (r.decisionNote != null) 'decisionNote': r.decisionNote,
+              if (r.decidedAt != null)
+                'decidedAt': r.decidedAt!.toIso8601String(),
+              if (r.resultingReturnId != null)
+                'resultingReturnId': r.resultingReturnId,
+              'items': [
+                for (final i in r.items)
+                  {
+                    'productId': i.productId,
+                    'name': i.productName,
+                    'quantity': i.quantity,
+                    'sell': i.sellingPriceAtSale,
+                    'restocked': i.restocked,
+                  }
+              ],
+            }
+        ],
+        'messages': [
+          for (final m in messages)
+            {
+              'id': m.id,
+              'text': m.text,
+              if (m.authorName != null) 'authorName': m.authorName,
+              'date': m.createdAt.toIso8601String(),
             }
         ],
         if (deletedProductIds.isNotEmpty)
@@ -345,6 +409,7 @@ class ShopSnapshot {
                 : DateTime.parse(o['expectedAt'] as String),
             cancelled: o['cancelled'] == true,
             actorRole: o['actorRole'] as String? ?? 'unknown',
+            note: o['note'] as String? ?? '',
           ),
       ],
       expenses: version == 1
@@ -398,6 +463,63 @@ class ShopSnapshot {
               ],
               actorRole: c['actorRole'] as String? ?? 'unknown')
       ],
+      handovers: [
+        for (final h in _rows(data, 'handovers'))
+          HandoverRecord(
+            id: h['id'] as String,
+            operatorId: h['operatorId'] as String?,
+            operatorName: h['operatorName'] as String?,
+            day: DateTime.parse(h['day'] as String),
+            recordedAt: DateTime.parse(h['date'] as String),
+            expectedCash: h['expectedCash'] as int,
+            expectedMpesa: h['expectedMpesa'] as int,
+            openingFloat: h['openingFloat'] as int? ?? 0,
+            declaredCash: h['declaredCash'] as int,
+            note: h['note'] as String? ?? '',
+          ),
+      ],
+      returnRequests: [
+        for (final r in _rows(data, 'returnRequests'))
+          ReturnRequest(
+            id: r['id'] as String,
+            saleId: r['saleId'] as String,
+            saleReference: r['reference'] as String? ?? '',
+            reason: r['reason'] as String,
+            refundMethod:
+                PaymentMethod.values.byName(r['refundMethod'] as String),
+            status: ReturnRequestStatus.values
+                .byName(r['status'] as String? ?? 'pending'),
+            requestedById: r['requestedById'] as String?,
+            requestedByName: r['requestedByName'] as String?,
+            createdAt: DateTime.parse(r['date'] as String),
+            decidedById: r['decidedById'] as String?,
+            decidedByName: r['decidedByName'] as String?,
+            decisionNote: r['decisionNote'] as String?,
+            decidedAt: r['decidedAt'] == null
+                ? null
+                : DateTime.parse(r['decidedAt'] as String),
+            resultingReturnId: r['resultingReturnId'] as String?,
+            items: [
+              for (final i in _rows(r, 'items', required: true))
+                ReturnRequestItem(
+                  productId: i['productId'] as String,
+                  productName: i['name'] as String,
+                  quantity: i['quantity'] as int,
+                  sellingPriceAtSale: i['sell'] as int? ?? 0,
+                  restocked: i['restocked'] as bool? ?? true,
+                ),
+            ],
+          ),
+      ],
+      messages: [
+        for (final m in _rows(data, 'messages'))
+          ShopMessage(
+            id: m['id'] as String,
+            text: m['text'] as String,
+            authorName: m['authorName'] as String?,
+            createdAt: DateTime.parse(m['date'] as String),
+          ),
+      ],
       deletedProductIds: _deletedProductIds(data),
     );
     snapshot.validate();
@@ -416,6 +538,9 @@ class ShopSnapshot {
         'adjustments': adjustments.length,
         'closings': closings.length,
         'counts': counts.length,
+        'handovers': handovers.length,
+        'returnRequests': returnRequests.length,
+        'messages': messages.length,
       };
 
   void validate() {
@@ -512,6 +637,18 @@ class ShopSnapshot {
         adjustments.any((a) => !ids.contains(a.productId)) ||
         counts.any((c) => c.lines.any((l) =>
             !ids.contains(l.productId) || l.actual < 0 || l.expected < 0)) ||
+        handovers.any((h) =>
+            h.id.isEmpty ||
+            h.openingFloat < 0 ||
+            h.declaredCash < 0 ||
+            h.note.length > 200) ||
+        returnRequests.any((r) =>
+            r.id.isEmpty ||
+            r.saleId.isEmpty ||
+            r.reason.trim().isEmpty ||
+            r.items.isEmpty ||
+            r.items.any((i) => i.quantity <= 0 || i.sellingPriceAtSale < 0)) ||
+        messages.any((m) => m.id.isEmpty || m.text.trim().isEmpty) ||
         closings.any((c) => c.actualCash < 0 || c.actualMpesa < 0)) {
       throw const FormatException('Invalid shop records.');
     }
@@ -524,6 +661,9 @@ class ShopSnapshot {
       adjustments.map((a) => a.id),
       closings.map((c) => c.id),
       counts.map((c) => c.id),
+      handovers.map((h) => h.id),
+      returnRequests.map((r) => r.id),
+      messages.map((m) => m.id),
     ]) {
       final values = group.toList();
       if (values.toSet().length != values.length ||

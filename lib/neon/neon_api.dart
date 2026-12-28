@@ -32,6 +32,12 @@ class NeonSession {
   final UserRole role;
   final String shopId;
   final bool isDeveloper;
+
+  /// True when the account was created with a temporary password shared
+  /// out-of-band; the user must set their own password before entering
+  /// the app (enforced in AuthScreen / ShopBootstrap and server-side by
+  /// the flag on app_users).
+  final bool mustChangePassword;
   const NeonSession({
     required this.userId,
     required this.email,
@@ -39,6 +45,7 @@ class NeonSession {
     required this.role,
     required this.shopId,
     this.isDeveloper = false,
+    this.mustChangePassword = false,
   });
 
   factory NeonSession.fromProfile(Map<String, dynamic> profile) => NeonSession(
@@ -52,6 +59,7 @@ class NeonSession {
         },
         shopId: profile['shopId'] as String,
         isDeveloper: profile['isDeveloper'] == true,
+        mustChangePassword: profile['mustChangePassword'] == true,
       );
 
   Map<String, dynamic> toJson() => {
@@ -61,6 +69,7 @@ class NeonSession {
         'role': role.name,
         'shopId': shopId,
         'isDeveloper': isDeveloper,
+        'mustChangePassword': mustChangePassword,
       };
 
   factory NeonSession.fromJson(Map<String, dynamic> json) =>
@@ -324,6 +333,23 @@ class NeonApi {
     return _ok(response);
   }
 
+  /// Changes the signed-in user's own password. The server verifies
+  /// [currentPassword] against Neon Auth (profile email, rate-limited)
+  /// before applying [newPassword] via the auth service account, and
+  /// clears the must-change flag for temporary-password accounts.
+  Future<void> changePassword(
+      String token, String currentPassword, String newPassword) async {
+    final response = await _send((client) => client.post(
+          _apiUri('/profile/change-password'),
+          headers: _headers(json: true, bearer: token),
+          body: jsonEncode({
+            'currentPassword': currentPassword,
+            'newPassword': newPassword,
+          }),
+        ));
+    _ok(response);
+  }
+
   /// Updates an attendant in the signed-in owner's shop: display name,
   /// login email, password (blank/null keeps the current one) and
   /// status ('active'/'suspended'). Requires an owner JWT (enforced
@@ -369,6 +395,21 @@ class NeonApi {
           headers: _headers(bearer: token),
         ));
     final list = _ok(response)['shops'];
+    if (list is List) return list.whereType<Map<String, dynamic>>().toList();
+    return const [];
+  }
+
+  /// Lists recent security-audit entries (newest first): account
+  /// creations, password changes, suspensions, removals, attendant
+  /// edits. Admin-only server-side; metadata never contains secrets.
+  Future<List<Map<String, dynamic>>> adminAuditLog(String token,
+      {int limit = 100}) async {
+    final response = await _send((client) => client.get(
+          _apiUri('/admin/audit-log')
+              .replace(queryParameters: {'limit': '$limit'}),
+          headers: _headers(bearer: token),
+        ));
+    final list = _ok(response)['entries'];
     if (list is List) return list.whereType<Map<String, dynamic>>().toList();
     return const [];
   }
@@ -431,8 +472,8 @@ class NeonApi {
     return _ok(response);
   }
 
-  /// Removes a user's app profile (revokes app access; the Neon Auth
-  /// login itself remains but is blocked with no_profile).
+  /// Removes a user's app profile and, best effort server-side, their
+  /// Neon Auth login too (revokes app access either way).
   Future<Map<String, dynamic>> adminDeleteUser(
       String token, String userId) async {
     final response = await _send((client) => client.delete(

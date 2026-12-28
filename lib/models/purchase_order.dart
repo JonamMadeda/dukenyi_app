@@ -11,6 +11,11 @@ class PurchaseOrder {
   final bool cancelled;
   final String actorRole;
 
+  /// Free-text note on the request/order (e.g. an attendant's restock
+  /// request reason). Empty when none was given; older records sync
+  /// without the field and parse as empty.
+  final String note;
+
   const PurchaseOrder({
     required this.id,
     required this.productId,
@@ -23,6 +28,7 @@ class PurchaseOrder {
     this.expectedAt,
     this.cancelled = false,
     this.actorRole = 'unknown',
+    this.note = '',
   });
 
   int get outstandingQuantity => quantity - receivedQuantity;
@@ -42,5 +48,6 @@ class PurchaseOrder {
         expectedAt: expectedAt,
         cancelled: cancelled ?? this.cancelled,
         actorRole: actorRole,
+        note: note,
       );
 }

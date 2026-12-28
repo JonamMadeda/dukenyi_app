@@ -7,13 +7,13 @@ import '../widgets/common.dart';
 import 'account_screen.dart';
 
 /// Platform administrator shell with separate pages:
-/// Overview (platform/user counts + access audit log), Users
+/// Overview (platform/user counts + recorded security activity), Users
 /// (search/filter/manage) and Onboard (create new accounts).
 ///
 /// Privacy by design: admins manage *accounts* only. Shop sales and
-/// revenue are never shown here; a shop's data is reachable solely
-/// through the audited break-glass action on an owner's row, which
-/// requires a reason and is recorded in the access log.
+/// revenue are never shown here, and no endpoint returns shop record
+/// contents to an admin; account lifecycle actions are recorded in
+/// the server-side audit log shown on the Overview page.
 class AdminDashboardScreen extends StatefulWidget {
   final NeonApi api;
   final NeonSession session;
@@ -37,6 +37,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   Map<String, dynamic>? _overview;
   List<Map<String, dynamic>> _users = const [];
   List<Map<String, dynamic>> _syncHealth = const [];
+  List<Map<String, dynamic>> _auditEntries = const [];
   bool _loading = true;
   bool _busy = false;
   bool _obscure = true;
@@ -98,11 +99,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       } catch (_) {
         // Backup health is supplementary; keep the overview working.
       }
+      var auditEntries = const <Map<String, dynamic>>[];
+      try {
+        auditEntries = await widget.api.adminAuditLog(token);
+      } catch (_) {
+        // The security-activity list is supplementary too.
+      }
       if (!mounted) return;
       setState(() {
         _overview = overview;
         _users = users;
         _syncHealth = syncHealth;
+        _auditEntries = auditEntries;
       });
     } catch (e) {
       if (!mounted) return;
@@ -259,8 +267,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 status: 'active',
               );
               if (!mounted) return;
-              showSuccess(
-                  context, 'Access reactivated for ${user['email']}.');
+              showSuccess(context, 'Access reactivated for ${user['email']}.');
             } catch (e) {
               if (mounted) showMessage(context, _message(e));
             } finally {
@@ -320,6 +327,33 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   String _shopShort(String shopId) =>
       shopId.length > 18 ? '${shopId.substring(0, 15)}…' : shopId;
+
+  String _auditLabel(String? action) => switch (action) {
+        'user_created' => 'Account created',
+        'attendant_created' => 'Attendant created',
+        'admin_created' => 'Admin account created',
+        'password_changed' => 'Password changed',
+        'user_updated' => 'Account updated',
+        'attendant_updated' => 'Attendant updated',
+        'user_deleted' => 'Account removed',
+        _ => action ?? 'Security event',
+      };
+
+  String _auditDetail(Map<String, dynamic> entry) {
+    final metadata = entry['metadata'] as Map<String, dynamic>? ?? const {};
+    final parts = <String>[
+      if (metadata['role'] is String) '${metadata['role']}',
+      if (metadata['fields'] is List)
+        'changed ${(metadata['fields'] as List).join(', ')}',
+      if (metadata['forced'] == true) 'forced first sign-in rotation',
+      if (entry['action'] == 'user_deleted')
+        metadata['authRemoved'] == true
+            ? 'login removed'
+            : 'login kept (blocked)',
+    ];
+    final when = _syncDate(entry['createdAt']);
+    return [when, ...parts].join(' · ');
+  }
 
   String _syncDate(Object? value) {
     final parsed = DateTime.tryParse(value?.toString() ?? '');
@@ -471,6 +505,25 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     trailing: _syncStale(shop)
                         ? const BadgeLabel('Stale', color: DukenyiColors.error)
                         : const BadgeLabel('OK', color: DukenyiColors.primary),
+                  ),
+                ),
+            ],
+            if (_auditEntries.isNotEmpty) ...[
+              const SizedBox(height: 20),
+              Text('Security activity', style: textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text(
+                  'Account changes recorded by the server — creations, '
+                  'password changes, suspensions and removals. Newest first.',
+                  style: textTheme.bodySmall),
+              const SizedBox(height: 8),
+              for (final entry in _auditEntries)
+                ShopCard(
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.shield_outlined),
+                    title: Text(_auditLabel(entry['action'] as String?)),
+                    subtitle: Text(_auditDetail(entry)),
                   ),
                 ),
             ],

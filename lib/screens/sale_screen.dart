@@ -9,6 +9,7 @@ import '../sync/shop_sync_service.dart';
 import '../theme/dukenyicolors.dart';
 import '../theme/dukenyisizes.dart';
 import '../widgets/common.dart';
+import 'barcode_scanner_screen.dart';
 import 'sale_receipt_sheet.dart';
 
 class SaleScreen extends StatefulWidget {
@@ -61,7 +62,15 @@ class _SaleScreenState extends State<SaleScreen> {
     });
   }
 
-  void _onSearchSubmitted(String value) {
+  void _onSearchSubmitted(String value) => _handleCode(value, fromScan: false);
+
+  Future<void> _scanCode() async {
+    final code = await showBarcodeScanner(context);
+    if (code == null || !mounted) return;
+    _handleCode(code, fromScan: true);
+  }
+
+  void _handleCode(String value, {required bool fromScan}) {
     final code = value.trim().toLowerCase();
     if (code.isEmpty) return;
     final matches = widget.store.products
@@ -83,6 +92,13 @@ class _SaleScreenState extends State<SaleScreen> {
       setState(() {
         search.clear();
         query = '';
+      });
+    } else if (fromScan) {
+      // No exact SKU/barcode match — filter the grid by the scanned
+      // text so partial/name matches still surface.
+      setState(() {
+        search.text = value.trim();
+        query = value.trim();
       });
     }
   }
@@ -149,7 +165,7 @@ class _SaleScreenState extends State<SaleScreen> {
         cart.clear();
         cartPrices.clear();
       });
-      await showSaleReceipt(context, sale);
+      await showSaleReceipt(context, sale, onNewSale: () {});
     }
   }
 
@@ -233,9 +249,16 @@ class _SaleScreenState extends State<SaleScreen> {
             decoration: InputDecoration(
               hintText: 'Search name, SKU or scan barcode',
               prefixIcon: const Icon(Icons.search),
-              suffixIcon: query.isEmpty
-                  ? null
-                  : IconButton(
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Scan barcode',
+                    onPressed: _scanCode,
+                    icon: const Icon(Icons.qr_code_scanner),
+                  ),
+                  if (query.isNotEmpty)
+                    IconButton(
                       tooltip: 'Clear search',
                       onPressed: () => setState(() {
                         search.clear();
@@ -243,6 +266,8 @@ class _SaleScreenState extends State<SaleScreen> {
                       }),
                       icon: const Icon(Icons.close),
                     ),
+                ],
+              ),
               // Global dense search-field size (theme + tokens).
               isDense: true,
               contentPadding: DukenyiSizes.searchFieldPadding,
@@ -380,7 +405,7 @@ class _SaleScreenState extends State<SaleScreen> {
                   FilledButton.icon(
                     onPressed: cart.isEmpty ? null : checkout,
                     icon: const Icon(Icons.shopping_basket_outlined),
-                    label: const Text('Checkout'),
+                    label: const Text('Review & pay'),
                   ),
                 ],
               ),
@@ -439,7 +464,10 @@ class _ProductTile extends StatelessWidget {
                           : lowStock
                               ? showQuantity
                                   ? '$available · Low stock'
-                                  : 'Low stock'
+                                  // Attendants see the exact count only
+                                  // when it is low — enough to answer
+                                  // "how many are left?" at the counter.
+                                  : 'Only $available left'
                               : showQuantity
                                   ? '$available available'
                                   : 'Available',
@@ -804,7 +832,7 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
                   children: [
                     Expanded(
                       child: Text(
-                        'Checkout',
+                        'Review & pay',
                         style: Theme.of(context).textTheme.headlineSmall,
                       ),
                     ),

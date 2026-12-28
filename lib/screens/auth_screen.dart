@@ -4,6 +4,7 @@ import '../models/userrole.dart';
 import '../neon/neon_api.dart';
 import '../neon/neon_session_store.dart';
 import '../theme/dukenyicolors.dart';
+import 'change_password_screen.dart';
 
 enum _Identity { owner, attendant }
 
@@ -93,7 +94,7 @@ class _AuthScreenState extends State<AuthScreen> {
       await widget.api.signIn(email, password);
       final token = await widget.api.fetchToken();
       final profile = await widget.api.getProfile(token);
-      final session = NeonSession.fromProfile(profile);
+      var session = NeonSession.fromProfile(profile);
       final roleMatches = identity == _Identity.owner
           ? session.role == UserRole.owner || session.role == UserRole.admin
           : session.role == UserRole.attendant;
@@ -109,6 +110,27 @@ class _AuthScreenState extends State<AuthScreen> {
             : 'That is not an attendant account. Switch to Owner above '
                 'to sign in with it.');
         return;
+      }
+      if (session.mustChangePassword) {
+        // Temporary-password account: rotate before entering the app.
+        // Abandoning the change ends the just-started session.
+        if (!mounted) return;
+        final changed = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => ChangePasswordScreen(api: widget.api, forced: true),
+          ),
+        );
+        if (!mounted) return;
+        if (changed != true) {
+          await widget.api.signOut();
+          setState(() =>
+              _error = 'Set your own password to finish signing in, or sign in '
+                  'again when you are ready.');
+          return;
+        }
+        final refreshedToken = await widget.api.fetchToken();
+        session = NeonSession.fromProfile(
+            await widget.api.getProfile(refreshedToken));
       }
       await NeonSessionStore.save(api: widget.api, session: session);
       if (!mounted) return;

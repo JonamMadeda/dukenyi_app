@@ -8,6 +8,7 @@ import '../models/userrole.dart';
 import '../models/expense.dart';
 import '../models/stock_movement.dart';
 import '../models/daily_tools.dart';
+import '../models/team_records.dart';
 import '../data/shop_snapshot.dart';
 
 abstract interface class ProductRepository {
@@ -63,6 +64,26 @@ abstract interface class SalesRepository {
     String? actorName,
     required UserRole actorRole,
   });
+
+  /// Attendant return requests awaiting (or having received) the
+  /// owner's decision. Approving one records the actual sale return.
+  List<ReturnRequest> get returnRequests;
+  ReturnRequest createReturnRequest(
+    String saleId,
+    Map<String, int> quantities, {
+    required Map<String, bool> restockByProduct,
+    required String reason,
+    required PaymentMethod refundMethod,
+    String? requestedById,
+    String? requestedByName,
+  });
+  ReturnRequest decideReturnRequest(
+    String requestId, {
+    required bool approve,
+    String? decisionNote,
+    String? actorId,
+    String? actorName,
+  });
 }
 
 abstract interface class RestockRepository {
@@ -77,6 +98,7 @@ abstract interface class RestockRepository {
     int buyingPrice, {
     DateTime? expectedAt,
     String actorRole = 'owner',
+    String note = '',
   });
   void receivePurchaseOrder(String orderId, int quantity, int buyingPrice,
       {String actorRole = 'owner'});
@@ -105,4 +127,16 @@ abstract interface class DailyToolsRepository {
   });
   ShopSnapshot exportSnapshot();
   void restoreSnapshot(ShopSnapshot snapshot);
+
+  /// Attendant end-of-shift handovers and owner broadcast messages.
+  List<HandoverRecord> get handovers;
+  HandoverRecord recordHandover({
+    String? operatorId,
+    String? operatorName,
+    required int openingFloat,
+    required int declaredCash,
+    String note = '',
+  });
+  List<ShopMessage> get messages;
+  ShopMessage createMessage(String text, {String? authorName});
 }

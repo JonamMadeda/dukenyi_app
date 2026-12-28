@@ -8,6 +8,7 @@ import '../models/sale.dart';
 import '../models/saleitem.dart';
 import '../models/sale_return.dart';
 import '../models/stock_movement.dart';
+import '../models/team_records.dart';
 import '../models/userrole.dart';
 
 /// Kinds of shop mutations replicated between devices by event sync.
@@ -27,6 +28,10 @@ enum ShopEventType {
   stockAdjusted,
   closingRecorded,
   countRecorded,
+  handoverRecorded,
+  returnRequestCreated,
+  returnRequestDecided,
+  messageCreated,
 }
 
 /// One journaled mutation. [payload] is a snapshot row map (the same JSON
@@ -125,6 +130,36 @@ Map<String, Object?> purchaseOrderRow(PurchaseOrder order) => _singleRow(
         sales: const [],
         restocks: const [],
         purchaseOrders: [order],
+      ),
+    );
+
+Map<String, Object?> handoverRow(HandoverRecord handover) => _singleRow(
+      'handovers',
+      ShopSnapshot(
+        products: const [],
+        sales: const [],
+        restocks: const [],
+        handovers: [handover],
+      ),
+    );
+
+Map<String, Object?> returnRequestRow(ReturnRequest request) => _singleRow(
+      'returnRequests',
+      ShopSnapshot(
+        products: const [],
+        sales: const [],
+        restocks: const [],
+        returnRequests: [request],
+      ),
+    );
+
+Map<String, Object?> messageRow(ShopMessage message) => _singleRow(
+      'messages',
+      ShopSnapshot(
+        products: const [],
+        sales: const [],
+        restocks: const [],
+        messages: [message],
       ),
     );
 
@@ -286,7 +321,31 @@ PurchaseOrder purchaseOrderFromRow(Map<String, Object?> row) => PurchaseOrder(
           : DateTime.parse(row['expectedAt'] as String),
       cancelled: row['cancelled'] == true,
       actorRole: row['actorRole'] as String? ?? 'unknown',
+      note: row['note'] as String? ?? '',
     );
+
+/// Parses one team-records row via the snapshot parser so events and
+/// snapshots can never drift apart in format.
+T _teamRecordFromRow<T>(
+        String key, Map<String, Object?> row, T Function(ShopSnapshot) pick) =>
+    pick(ShopSnapshot.fromJson({
+      'version': ShopSnapshot.currentVersion,
+      'products': const [],
+      'sales': const [],
+      'restocks': const [],
+      'expenses': const [],
+      'saleReturns': const [],
+      key: [row],
+    }));
+
+HandoverRecord handoverFromRow(Map<String, Object?> row) =>
+    _teamRecordFromRow('handovers', row, (s) => s.handovers.single);
+
+ReturnRequest returnRequestFromRow(Map<String, Object?> row) =>
+    _teamRecordFromRow('returnRequests', row, (s) => s.returnRequests.single);
+
+ShopMessage messageFromRow(Map<String, Object?> row) =>
+    _teamRecordFromRow('messages', row, (s) => s.messages.single);
 
 Expense expenseFromRow(Map<String, Object?> row) => Expense(
       id: row['id'] as String,
