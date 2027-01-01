@@ -144,14 +144,18 @@ class ShopSyncService extends ChangeNotifier {
   /// finish before the delay and never show a notification.
   Future<ShopSyncStatus> _runInBackground(
       bool forceSnapshot, bool manualSnapshot) async {
+    var foregroundStarted = false;
     final starter = Timer(const Duration(milliseconds: 500), () {
+      foregroundStarted = true;
       unawaited(BackgroundService.start('Syncing shop data…'));
     });
     try {
       return await _run(forceSnapshot, manualSnapshot);
     } finally {
       starter.cancel();
-      await BackgroundService.stop();
+      // BackgroundService is reference-counted (an update download may
+      // hold it too): only release a hold this sync actually took.
+      if (foregroundStarted) await BackgroundService.stop();
     }
   }
 
@@ -469,7 +473,8 @@ class ShopSyncService extends ChangeNotifier {
       const chunkSize = 250;
       var latestGeneration = currentGeneration;
       for (var i = 0; i < pending.length; i += chunkSize) {
-        final end = i + chunkSize > pending.length ? pending.length : i + chunkSize;
+        final end =
+            i + chunkSize > pending.length ? pending.length : i + chunkSize;
         final batch = pending.sublist(i, end);
         final stamped = [for (final e in batch) e.stamped(deviceId)];
         final result = await _api.pushEvents(
@@ -483,8 +488,7 @@ class ShopSyncService extends ChangeNotifier {
       // Cursor stays where the pull left it (our just-pushed events will
       // be pulled back and deduped next sync); only the generation may
       // have rolled forward server-side, and sequence order is global.
-      await BackupStatusStore.recordEventCursor(
-          currentCursor, latestGeneration,
+      await BackupStatusStore.recordEventCursor(currentCursor, latestGeneration,
           shopId: shopId);
     }
     return false;

@@ -22,8 +22,9 @@ class SummaryScreen extends StatefulWidget {
   final Future<void> Function()? onSyncNow;
   final Future<void> Function()? onRefresh;
 
-  /// Signed-in operator, used only to scope the attendant dashboard to
-  /// that attendant's own sales.
+  /// Signed-in operator: scopes the attendant dashboard to that
+  /// attendant's own sales, and supplies the name in the owner Home
+  /// greeting.
   final String? operatorId;
   final String? operatorName;
 
@@ -158,6 +159,12 @@ class _SummaryScreenState extends State<SummaryScreen> {
       SummaryPeriod.month => '${months[now.month - 1]} ${now.year}',
       SummaryPeriod.year => '${now.year}',
     };
+    // Owner Home header, mirroring the attendant Home: greeting by
+    // first name (bare in preview/demo) over the full date. The
+    // selected period's range stays as a second line except for
+    // "today", where it would just repeat the date.
+    final firstName = firstNameOf(widget.operatorName);
+    final greeting = greetingFor(now);
 
     final list = ListView(
       physics: widget.onRefresh == null
@@ -165,9 +172,16 @@ class _SummaryScreenState extends State<SummaryScreen> {
           : const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
       children: [
-        Text('Overview', style: Theme.of(context).textTheme.headlineSmall),
+        Text(
+          firstName != null ? '$greeting, $firstName' : greeting,
+          style: Theme.of(context).textTheme.headlineSmall,
+        ),
         const SizedBox(height: 4),
-        Text(rangeLabel, style: Theme.of(context).textTheme.bodySmall),
+        Text(fullDateLabel(now), style: Theme.of(context).textTheme.bodySmall),
+        if (period != SummaryPeriod.today) ...[
+          const SizedBox(height: 2),
+          Text(rangeLabel, style: Theme.of(context).textTheme.bodySmall),
+        ],
         const SizedBox(height: 16),
         if (widget.onViewPos != null) ...[
           SizedBox(

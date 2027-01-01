@@ -65,16 +65,6 @@ bool _isOwnSale(Sale sale, String? operatorId) => operatorId != null
   );
 }
 
-String? _firstName(String? name) {
-  final trimmed = name?.trim();
-  if (trimmed == null || trimmed.isEmpty) return null;
-  final candidate =
-      trimmed.contains('@') ? trimmed.split('@').first.trim() : trimmed;
-  if (candidate.isEmpty) return null;
-  return candidate.characters.first.toUpperCase() +
-      candidate.characters.skip(1).toString();
-}
-
 class AttendantDashboard extends StatefulWidget {
   final ShopStore store;
   final VoidCallback? onViewPos;
@@ -111,39 +101,6 @@ class AttendantDashboard extends StatefulWidget {
   @override
   State<AttendantDashboard> createState() => _AttendantDashboardState();
 }
-
-const _weekdayNames = [
-  'Monday',
-  'Tuesday',
-  'Wednesday',
-  'Thursday',
-  'Friday',
-  'Saturday',
-  'Sunday',
-];
-const _monthNames = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
-
-String _greetingFor(DateTime now) => now.hour < 12
-    ? 'Good morning'
-    : now.hour < 17
-        ? 'Good afternoon'
-        : 'Good evening';
-
-String _fullDateLabel(DateTime d) =>
-    '${_weekdayNames[d.weekday - 1]} ${d.day} ${_monthNames[d.month - 1]}';
 
 class _AttendantDashboardState extends State<AttendantDashboard> {
   late final Future<BackupStatus> _backupFuture;
@@ -191,7 +148,7 @@ class _AttendantDashboardState extends State<AttendantDashboard> {
     BuildContext context,
     ({int salesCount, int itemCount, int cash, int mpesa}) activity,
   ) async {
-    final name = _firstName(widget.operatorName);
+    final name = firstNameOf(widget.operatorName);
     final text = [
       'Dukenyi handover — ${dateLabel(DateTime.now())}',
       if (name != null) 'Attendant: $name',
@@ -307,8 +264,8 @@ class _AttendantDashboardState extends State<AttendantDashboard> {
         return byQty != 0 ? byQty : a.name.compareTo(b.name);
       });
 
-    final firstName = _firstName(operatorName);
-    final greeting = _greetingFor(now);
+    final firstName = firstNameOf(operatorName);
+    final greeting = greetingFor(now);
     final list = ListView(
       physics: onRefresh == null ? null : const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(20),
@@ -318,7 +275,7 @@ class _AttendantDashboardState extends State<AttendantDashboard> {
           style: textTheme.headlineSmall,
         ),
         const SizedBox(height: 4),
-        Text(_fullDateLabel(now), style: textTheme.bodySmall),
+        Text(fullDateLabel(now), style: textTheme.bodySmall),
         if (widget.backupShopId != null) ...[
           const SizedBox(height: 8),
           _syncLine(context),
@@ -386,30 +343,38 @@ class _AttendantDashboardState extends State<AttendantDashboard> {
                 ),
               ]),
               const SizedBox(height: 12),
-              Row(children: [
-                Expanded(
-                  child: Text(
+              // Wrap, not Row+Expanded: on a phone the two buttons plus
+              // this text don't fit one line, and a squeezed Expanded
+              // renders the text a character per line. Wrap gives the
+              // text its natural width and drops buttons to the next
+              // line when space runs out.
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
                     '${activity.salesCount} ${activity.salesCount == 1 ? 'sale' : 'sales'} · '
                     '${activity.itemCount} ${activity.itemCount == 1 ? 'item' : 'items'} sold today',
                     style: const TextStyle(color: Colors.white70, fontSize: 13),
                   ),
-                ),
-                TextButton.icon(
-                  onPressed: () => _shareHandover(context, activity),
-                  icon: const Icon(Icons.share_outlined, size: 18),
-                  label: const Text('Share handover'),
-                  style: TextButton.styleFrom(foregroundColor: Colors.white),
-                ),
-                if (handedOverToday == null && widget.onViewHandover != null)
-                  FilledButton(
-                    onPressed: widget.onViewHandover,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: DukenyiColors.surface,
-                      foregroundColor: DukenyiColors.primary,
-                    ),
-                    child: const Text('Hand over'),
+                  TextButton.icon(
+                    onPressed: () => _shareHandover(context, activity),
+                    icon: const Icon(Icons.share_outlined, size: 18),
+                    label: const Text('Share handover'),
+                    style: TextButton.styleFrom(foregroundColor: Colors.white),
                   ),
-              ]),
+                  if (handedOverToday == null && widget.onViewHandover != null)
+                    FilledButton(
+                      onPressed: widget.onViewHandover,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: DukenyiColors.surface,
+                        foregroundColor: DukenyiColors.primary,
+                      ),
+                      child: const Text('Hand over'),
+                    ),
+                ],
+              ),
               if (handedOverToday != null) ...[
                 const SizedBox(height: 10),
                 Row(children: [

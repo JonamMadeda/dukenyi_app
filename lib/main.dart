@@ -1,4 +1,4 @@
-import 'dart:async' show Timer, unawaited;
+import 'dart:async' show unawaited;
 
 import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
@@ -22,9 +22,7 @@ import 'repositories/shop_store.dart';
 import 'repositories/shop_data_config.dart';
 import 'sync/shop_sync_service.dart';
 import 'screens/stock_screen.dart';
-import 'updater/app_updater.dart';
-import 'updater/update_dialog.dart';
-import 'updater/updater_config.dart';
+import 'updater/update_coordinator.dart';
 import 'screens/sale_screen.dart';
 import 'screens/sales_history_screen.dart';
 import 'screens/summary_screen.dart';
@@ -35,6 +33,33 @@ import 'theme/dukenyitheme.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const ShopBootstrap());
+}
+
+/// Registers the enclosed top-level screen as the surface for automatic
+/// update prompts (see [UpdateCoordinator]) and kicks off the first
+/// check, so updates are detected from the very first launch even
+/// before sign-in — previously only the signed-in shop UI checked.
+class _AutoUpdateGate extends StatefulWidget {
+  final Widget child;
+  const _AutoUpdateGate({required this.child});
+
+  @override
+  State<_AutoUpdateGate> createState() => _AutoUpdateGateState();
+}
+
+class _AutoUpdateGateState extends State<_AutoUpdateGate> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      UpdateCoordinator.attach(context);
+      unawaited(UpdateCoordinator.onResumed());
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class ShopBootstrap extends StatefulWidget {
@@ -84,6 +109,7 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
   @override
   void initState() {
     super.initState();
+    UpdateCoordinator.startPeriodicChecks();
     // Keep the persisted cookie in step with rotations during a session
     // (updateCookie is a no-op until a sign-in has marked it active).
     _neonApi.onCookieChanged =
@@ -222,9 +248,11 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
                 if (session == null) {
                   return MaterialApp(
                     theme: DukenyiTheme.light,
-                    home: AuthScreen(
-                      api: _neonApi,
-                      onAuthenticated: (s) => setState(() => _session = s),
+                    home: _AutoUpdateGate(
+                      child: AuthScreen(
+                        api: _neonApi,
+                        onAuthenticated: (s) => setState(() => _session = s),
+                      ),
                     ),
                   );
                 }
@@ -235,24 +263,28 @@ class _ShopBootstrapState extends State<ShopBootstrap> {
                   // signing out from here returns to the login gate.
                   return MaterialApp(
                     theme: DukenyiTheme.light,
-                    home: ChangePasswordScreen(
-                      api: _neonApi,
-                      forced: true,
-                      onSignOut: _signOut,
-                      onChanged: () {
-                        _restoreFuture = _restoreSession();
-                        setState(() => _session = null);
-                      },
+                    home: _AutoUpdateGate(
+                      child: ChangePasswordScreen(
+                        api: _neonApi,
+                        forced: true,
+                        onSignOut: _signOut,
+                        onChanged: () {
+                          _restoreFuture = _restoreSession();
+                          setState(() => _session = null);
+                        },
+                      ),
                     ),
                   );
                 }
                 if (session.role == UserRole.admin) {
                   return MaterialApp(
                     theme: DukenyiTheme.light,
-                    home: AdminDashboardScreen(
-                      api: _neonApi,
-                      session: session,
-                      onSignOut: _signOut,
+                    home: _AutoUpdateGate(
+                      child: AdminDashboardScreen(
+                        api: _neonApi,
+                        session: session,
+                        onSignOut: _signOut,
+                      ),
                     ),
                   );
                 }
@@ -388,7 +420,7 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
   late UserRole role = widget.initialRole;
   int tab = 0;
   static const titles = [
-    'Dashboard',
+    'Home',
     'POS',
     'Sales',
     'Stock Management',
@@ -396,12 +428,13 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
     'My sales',
   ];
 
-  // Tab indices: 0 Summary/Home, 1 POS, 2 Sales, 3 Stock, 4 Chat,
-  // 5 My Sales (attendant only). For the owner POS (1) has no
-  // bottom-navigation destination — it is opened from Summary
-  // ("Open POS") and Sales ("New sale"). For attendants POS is a
-  // first-class tab (Sell, 1) and Chat (4) is hidden until the AI
-  // service is actually connected; My Sales (5) takes its place.
+  // Tab indices: 0 Home (owner summary / attendant dashboard),
+  // 1 POS, 2 Sales, 3 Stock, 4 Chat, 5 My Sales (attendant only).
+  // For the owner POS (1) has no bottom-navigation destination — it
+  // is opened from Home ("Open POS") and Sales ("New sale"). For
+  // attendants POS is a first-class tab (Sell, 1) and Chat (4) is
+  // hidden until the AI service is actually connected; My Sales (5)
+  // takes its place.
   List<int> get visibleTabs =>
       role == UserRole.owner ? const [0, 2, 3, 4] : const [0, 1, 3, 5];
 
@@ -440,11 +473,6 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
         tab = next;
         _visitedTabs.add(next);
       });
-  bool _updatePrompted = false;
-  bool _checkingForUpdate = false;
-  Timer? _updateCheckTimer;
-
-  static const _automaticUpdateCheckInterval = Duration(hours: 6);
 
   /// Last time the attendant opened the messages inbox (bell badge).
   DateTime? _messagesReadAt;
@@ -461,6 +489,44 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
     if (mounted) setState(() => _messagesReadAt = readAt);
   }
 
+  // Both pushes go via the app navigator key: callers in the app-bar
+  // menu sit above the MaterialApp built in build(), so Navigator.of
+  // their context would not find a Navigator.
+  void _openShopTools() {
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null) return;
+    navigator.push(MaterialPageRoute<void>(
+      builder: (_) => ShopToolsScreen(
+        store: store,
+        neonApi: widget.neonApi,
+        syncService: widget.syncService,
+        shopId: widget.neonSession?.shopId,
+        demoData: widget.demoData,
+        showAttendantTools: widget.neonSession?.role == UserRole.owner,
+        ownerOperatorId: widget.neonSession?.userId,
+        ownerOperatorName:
+            widget.neonSession?.displayName ?? widget.neonSession?.email,
+      ),
+    ));
+  }
+
+  void _openAccount() {
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null) return;
+    navigator.push(MaterialPageRoute<void>(
+      builder: (_) => AccountScreen(
+        session: widget.neonSession,
+        role: role,
+        demoData: widget.demoData,
+        store: store,
+        neonApi: widget.neonApi,
+        syncService: widget.syncService,
+        showAttendantTools: widget.neonSession?.role == UserRole.owner,
+        onSignOut: widget.onSignOut,
+      ),
+    ));
+  }
+
   @override
   void initState() {
     super.initState();
@@ -470,22 +536,18 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(_maybePromptUpdate());
-      if (const AppUpdater().isAndroid && UpdaterConfig.isConfigured) {
-        _updateCheckTimer = Timer.periodic(_automaticUpdateCheckInterval, (_) {
-          if (WidgetsBinding.instance.lifecycleState ==
-              AppLifecycleState.resumed) {
-            unawaited(_maybePromptUpdate());
-          }
-        });
-      }
+      // Attach this navigator as the update-prompt surface and run the
+      // (throttled) automatic check / pending-install offer.
+      UpdateCoordinator.attach(
+          _navigatorKey.currentState?.overlay?.context ?? context);
+      unawaited(UpdateCoordinator.onResumed());
     });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _maybePromptUpdate();
+      unawaited(UpdateCoordinator.onResumed());
       unawaited(widget.syncService?.syncNow());
     }
     if (state == AppLifecycleState.paused) {
@@ -497,34 +559,9 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
     }
   }
 
-  /// Silent Android release check on start, resume, and periodically
-  /// while the app stays open (at most one prompt per app session).
-  Future<void> _maybePromptUpdate() async {
-    if (_updatePrompted || _checkingForUpdate) return;
-    if (!const AppUpdater().isAndroid || !UpdaterConfig.isConfigured) {
-      return;
-    }
-    _checkingForUpdate = true;
-    try {
-      final info = await const AppUpdater().checkForUpdate();
-      final navigatorContext = _navigatorKey.currentState?.overlay?.context;
-      if (!mounted ||
-          info == null ||
-          navigatorContext == null ||
-          !navigatorContext.mounted) {
-        return;
-      }
-      _updatePrompted = true;
-      await showUpdateDialog(navigatorContext, info);
-    } finally {
-      _checkingForUpdate = false;
-    }
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _updateCheckTimer?.cancel();
     // Only dispose a store this widget created. An externally supplied
     // store (from ShopBootstrap) outlives sign-out/sign-in cycles and
     // must stay usable for the next signed-in user.
@@ -552,21 +589,18 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                   'Dukenyi',
                   style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
                 ),
-                // Attendant Home/Stock/My Sales carry their own page
-                // headings, so no subtitle there (avoids repeating
-                // the page name); Sell has no heading, so it keeps one.
-                if (role != UserRole.attendant ||
-                    (tab != 0 && tab != 3 && tab != 5))
+                // Home (both roles) and attendant Stock/My Sales carry
+                // their own page headings, so no subtitle there
+                // (avoids repeating the page name); Sell has no
+                // heading, so it keeps one.
+                if (tab != 0 &&
+                    (role != UserRole.attendant || (tab != 3 && tab != 5)))
                   Text(
-                    tab == 5
-                        ? 'My sales'
-                        : tab == 1 && role == UserRole.attendant
-                            ? 'Sell'
-                            : tab == 0
-                                ? 'Owner dashboard'
-                                : tab == 3 && role == UserRole.attendant
-                                    ? 'Stock & prices'
-                                    : titles[tab],
+                    tab == 1 && role == UserRole.attendant
+                        ? 'Sell'
+                        : tab == 3 && role == UserRole.attendant
+                            ? 'Stock & prices'
+                            : titles[tab],
                     style: const TextStyle(fontSize: 12),
                   ),
               ],
@@ -608,32 +642,6 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                       ),
                   ],
                 ),
-              // Push via the app navigator key: this build context sits
-              // above the MaterialApp built below, so Navigator.of it
-              // would not find a Navigator.
-              if (role == UserRole.owner)
-                IconButton(
-                  tooltip: 'Shop tools',
-                  icon: const Icon(Icons.handyman_outlined),
-                  onPressed: () {
-                    final navigator = _navigatorKey.currentState;
-                    if (navigator == null) return;
-                    navigator.push(MaterialPageRoute<void>(
-                      builder: (_) => ShopToolsScreen(
-                        store: store,
-                        neonApi: widget.neonApi,
-                        syncService: widget.syncService,
-                        shopId: widget.neonSession?.shopId,
-                        demoData: widget.demoData,
-                        showAttendantTools:
-                            widget.neonSession?.role == UserRole.owner,
-                        ownerOperatorId: widget.neonSession?.userId,
-                        ownerOperatorName: widget.neonSession?.displayName ??
-                            widget.neonSession?.email,
-                      ),
-                    ));
-                  },
-                ),
               if (role == UserRole.attendant)
                 ListenableBuilder(
                   listenable: store,
@@ -654,37 +662,49 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                     );
                   },
                 ),
-              IconButton(
-                tooltip: 'Account',
-                onPressed: () {
-                  final navigator = _navigatorKey.currentState;
-                  if (navigator == null) return;
-                  navigator.push(MaterialPageRoute<void>(
-                    builder: (_) => AccountScreen(
-                      session: widget.neonSession,
-                      role: role,
-                      demoData: widget.demoData,
-                      store: store,
-                      neonApi: widget.neonApi,
-                      syncService: widget.syncService,
-                      showAttendantTools:
-                          widget.neonSession?.role == UserRole.owner,
-                      onSignOut: widget.onSignOut,
-                    ),
-                  ));
+              // Shop tools (owner only) and Account live under this
+              // hamburger menu instead of permanent app-bar icons.
+              // The popup inherits the app bar's white IconTheme, so
+              // item icons/avatar need explicit DukenyiColors on the
+              // menu's light surface (white-on-white otherwise).
+              PopupMenuButton<String>(
+                tooltip: 'Menu',
+                icon: const Icon(Icons.menu),
+                onSelected: (action) {
+                  if (action == 'shop-tools') _openShopTools();
+                  if (action == 'account') _openAccount();
                 },
-                icon: CircleAvatar(
-                  radius: 14,
-                  backgroundColor: DukenyiColors.surface,
-                  child: Text(
-                    _accountInitial,
-                    style: const TextStyle(
-                      color: DukenyiColors.primary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
+                itemBuilder: (_) => [
+                  if (role == UserRole.owner)
+                    const PopupMenuItem(
+                      value: 'shop-tools',
+                      child: Row(children: [
+                        Icon(Icons.handyman_outlined,
+                            size: 20, color: DukenyiColors.primary),
+                        SizedBox(width: 12),
+                        Text('Shop tools'),
+                      ]),
                     ),
+                  PopupMenuItem(
+                    value: 'account',
+                    child: Row(children: [
+                      CircleAvatar(
+                        radius: 11,
+                        backgroundColor: DukenyiColors.primary,
+                        child: Text(
+                          _accountInitial,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Text('Account'),
+                    ]),
                   ),
-                ),
+                ],
               ),
             ],
           ),
@@ -783,7 +803,7 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
             ],
           ),
           bottomNavigationBar: NavigationBar(
-            // Owner POS (tab 1) has no destination; keep Summary
+            // Owner POS (tab 1) has no destination; keep Home
             // highlighted while it is open. Attendant tabs are all
             // real destinations (Home/Sell/Stock/My Sales).
             selectedIndex:
@@ -803,9 +823,9 @@ class _DukenyiAppState extends State<DukenyiApp> with WidgetsBindingObserver {
                 ),
               ] else ...[
                 const NavigationDestination(
-                  icon: Icon(Icons.bar_chart_outlined),
-                  selectedIcon: Icon(Icons.bar_chart),
-                  label: 'Summary',
+                  icon: Icon(Icons.home_outlined),
+                  selectedIcon: Icon(Icons.home),
+                  label: 'Home',
                 ),
                 const NavigationDestination(
                   icon: Icon(Icons.receipt_long_outlined),

@@ -3,6 +3,7 @@ package com.dukenyi.app
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -30,7 +31,8 @@ class BackgroundSyncService : Service() {
         val text = intent?.getStringExtra(EXTRA_TEXT)
             ?: "Working in the background…"
         val progress = intent?.getIntExtra(EXTRA_PROGRESS, -1) ?: -1
-        val notification = buildNotification(text, progress)
+        val openInstaller = intent?.getBooleanExtra(EXTRA_OPEN_INSTALLER, false) == true
+        val notification = buildNotification(text, progress, openInstaller)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -53,18 +55,28 @@ class BackgroundSyncService : Service() {
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
+        // Bounded, refreshed on every start/update intent: an unbounded
+        // wake lock held by a leaked service would drain the battery
+        // indefinitely, while no lock at all lets Doze freeze a
+        // background download mid-flight.
+        wakeLock?.let {
+            if (it.isHeld) it.release()
+        }
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = powerManager.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
             "$packageName:background-operation"
         ).apply {
             setReferenceCounted(false)
-            acquire()
+            acquire(WAKE_LOCK_TIMEOUT_MS)
         }
     }
 
-    private fun buildNotification(text: String, progress: Int): Notification {
+    private fun buildNotification(
+        text: String,
+        progress: Int,
+        openInstaller: Boolean
+    ): Notification {
         val manager =
             getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -81,12 +93,25 @@ class BackgroundSyncService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        // Tapping returns to Dukenyi (with the installer extra when the
+        // operation is an update), instead of a dead notification.
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            putExtra(MainActivity.EXTRA_OPEN_INSTALLER, openInstaller)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         builder
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Dukenyi")
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setContentIntent(contentIntent)
         if (progress in 0..100) {
             builder.setProgress(100, progress, false)
         } else {
@@ -100,5 +125,7 @@ class BackgroundSyncService : Service() {
         const val NOTIFICATION_ID = 1001
         const val EXTRA_TEXT = "text"
         const val EXTRA_PROGRESS = "progress"
+        const val EXTRA_OPEN_INSTALLER = "openInstaller"
+        const val WAKE_LOCK_TIMEOUT_MS = 30 * 60 * 1000L
     }
 }

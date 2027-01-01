@@ -22,7 +22,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-        // Required by the ota_update plugin's AAR metadata.
         isCoreLibraryDesugaringEnabled = true
     }
 

@@ -4,22 +4,49 @@ import 'package:dukenyi/main.dart';
 import 'package:dukenyi/models/dailysummary.dart';
 import 'package:dukenyi/models/product.dart';
 import 'package:dukenyi/repositories/mock/mock_shop_store.dart';
+import 'package:dukenyi/theme/dukenyicolors.dart';
 
 void main() {
-  testWidgets('Dukenyi opens on Summary with the expected tab order',
+  testWidgets('Dukenyi opens on Home with the expected tab order',
       (tester) async {
     await tester.pumpWidget(const DukenyiApp());
     expect(find.text('Dukenyi'), findsOneWidget);
-    expect(find.text('Owner dashboard'), findsOneWidget);
-    expect(find.text('Overview'), findsOneWidget);
+    // Owner Home carries its own greeting heading, like the
+    // attendant Home, so there is no app-bar subtitle or "Overview".
+    expect(find.text('Owner dashboard'), findsNothing);
+    expect(find.text('Overview'), findsNothing);
+    expect(
+      find.textContaining(RegExp(r'^Good (morning|afternoon|evening)$')),
+      findsOneWidget,
+    );
     expect(find.byTooltip('Preview role'), findsOneWidget);
-    expect(find.byTooltip('Shop tools'), findsOneWidget);
-    expect(find.byTooltip('Account'), findsOneWidget);
+    // Shop tools and Account are under the app-bar hamburger menu,
+    // not permanent icons.
+    expect(find.byTooltip('Menu'), findsOneWidget);
+    expect(find.byIcon(Icons.menu), findsOneWidget);
+    expect(find.byIcon(Icons.more_vert), findsNothing);
+    expect(find.byTooltip('Shop tools'), findsNothing);
+    expect(find.byTooltip('Account'), findsNothing);
+    await tester.tap(find.byTooltip('Menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Shop tools'), findsOneWidget);
+    // Menu item icons use the global palette, not the app bar's
+    // white IconTheme (invisible on the light menu surface).
+    expect(
+      tester.widget<Icon>(find.byIcon(Icons.handyman_outlined)).color,
+      DukenyiColors.primary,
+    );
+    expect(find.text('Account'), findsOneWidget);
+    await tester.tap(find.text('Account'));
+    await tester.pumpAndSettle();
+    expect(find.text('Not signed in'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Not signed in'))).pop();
+    await tester.pumpAndSettle();
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bar.selectedIndex, 0);
     expect(
       bar.destinations.cast<NavigationDestination>().map((d) => d.label),
-      ['Summary', 'Sales', 'Stock', 'Chat'],
+      ['Home', 'Sales', 'Stock', 'Chat'],
     );
     await tester.tap(find.descendant(
       of: find.byType(NavigationBar),
@@ -195,7 +222,7 @@ void main() {
   testWidgets('mobile checkout records a sale with adjusted quantities',
       (tester) async {
     await tester.pumpWidget(const DukenyiApp());
-    // POS no longer has a nav destination; it opens from Summary.
+    // POS no longer has a nav destination; it opens from Home.
     await tester.tap(find.text('Open POS'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Maize Flour 2kg'));
@@ -260,7 +287,7 @@ void main() {
     );
     addTearDown(store.dispose);
     await tester.pumpWidget(DukenyiApp(store: store));
-    // POS no longer has a nav destination; it opens from Summary.
+    // POS no longer has a nav destination; it opens from Home.
     await tester.tap(find.text('Open POS'));
     await tester.pumpAndSettle();
 
@@ -299,7 +326,7 @@ void main() {
     );
     addTearDown(store.dispose);
     await tester.pumpWidget(DukenyiApp(store: store));
-    // POS no longer has a nav destination; it opens from Summary.
+    // POS no longer has a nav destination; it opens from Home.
     await tester.tap(find.text('Open POS'));
     await tester.pumpAndSettle();
     await tester.tap(find.text(product.name));

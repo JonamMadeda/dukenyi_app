@@ -37,6 +37,93 @@ void main() {
       expect(isNewerVersion('0.9.9', '1.0.0'), isFalse);
       expect(isNewerVersion('1.0', '1.0.0'), isFalse);
     });
+
+    test('build number breaks ties and survives +suffix parsing', () {
+      // Regression: '15+20' used to parse via int.tryParse as 0, making
+      // v2.3.15+20 compare as 2.3.0 and never offer the update.
+      expect(isNewerVersion('2.3.15+20', '2.3.14+19'), isTrue);
+      expect(isNewerVersion('2.3.14+20', '2.3.14+19'), isTrue);
+      expect(isNewerVersion('v2.3.14+19', '2.3.14+19'), isFalse);
+      expect(isNewerVersion('2.3.14+18', '2.3.14+19'), isFalse);
+      expect(isNewerVersion('2.3.14', '2.3.14+99'), isFalse);
+    });
+
+    test('isNewerRelease respects installed build number', () {
+      expect(isNewerRelease('2.3.15', null, '2.3.14', '19'), isTrue);
+      expect(isNewerRelease('2.3.14', 20, '2.3.14', '19'), isTrue);
+      expect(isNewerRelease('2.3.14', null, '2.3.14', '19'), isFalse);
+      expect(isNewerRelease('2.3.14', 19, '2.3.14', '19'), isFalse);
+    });
+  });
+
+  group('parseLatestRelease hardening', () {
+    test('reads build number from a +NN tag', () {
+      final info = parseLatestRelease({
+        'tag_name': 'v2.3.15+20',
+        'assets': [
+          {
+            'name': 'app-release.apk',
+            'browser_download_url': 'https://example.com/app-release.apk',
+          },
+        ],
+      });
+      expect(info!.version, '2.3.15');
+      expect(info.buildNumber, 20);
+    });
+
+    test('never selects a debug APK', () {
+      final info = parseLatestRelease({
+        'tag_name': 'v1.0.0',
+        'assets': [
+          {
+            'name': 'app-debug.apk',
+            'browser_download_url': 'https://example.com/debug.apk',
+          },
+        ],
+      });
+      expect(info, isNull);
+    });
+
+    test('matches .APK assets case-insensitively', () {
+      final info = parseLatestRelease({
+        'tag_name': 'v1.0.0',
+        'assets': [
+          {
+            'name': 'Dukenyi-Release.APK',
+            'browser_download_url': 'https://example.com/release.APK',
+          },
+        ],
+      });
+      expect(info!.assetName, 'Dukenyi-Release.APK');
+    });
+
+    test('UpdateInfo JSON round-trips', () {
+      const info = UpdateInfo(
+        version: '2.3.15',
+        buildNumber: 20,
+        downloadUrl: 'https://example.com/app-release.apk',
+        assetName: 'app-release.apk',
+        notes: 'fixes',
+        releaseUrl: 'https://github.com/x/releases/tag/v2.3.15',
+        sha256Checksum:
+            '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      );
+      final restored = UpdateInfo.fromJson(info.toJson());
+      expect(restored, isNotNull);
+      expect(restored!.version, info.version);
+      expect(restored.buildNumber, info.buildNumber);
+      expect(restored.downloadUrl, info.downloadUrl);
+      expect(restored.sha256Checksum, info.sha256Checksum);
+      expect(UpdateInfo.fromJson(const {}), isNull);
+    });
+
+    test('totalFromContentRange parses resumed-download totals', () {
+      expect(totalFromContentRange('bytes 100-199/500'), 500);
+      expect(totalFromContentRange('bytes 0-99/123456'), 123456);
+      expect(totalFromContentRange('bytes 0-99/*'), isNull);
+      expect(totalFromContentRange(null), isNull);
+      expect(totalFromContentRange('garbage'), isNull);
+    });
   });
 
   group('parseLatestRelease', () {

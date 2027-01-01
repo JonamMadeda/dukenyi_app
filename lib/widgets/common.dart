@@ -13,6 +13,54 @@ String money(int amount) =>
 String dateLabel(DateTime d) =>
     '${d.day}/${d.month}  ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 
+/// First name to greet the signed-in user by on Home. Falls back to
+/// the part before `@` for email-shaped names; null when there is no
+/// usable name (local preview/demo), so Home shows a bare greeting.
+String? firstNameOf(String? name) {
+  final trimmed = name?.trim();
+  if (trimmed == null || trimmed.isEmpty) return null;
+  final candidate =
+      trimmed.contains('@') ? trimmed.split('@').first.trim() : trimmed;
+  if (candidate.isEmpty) return null;
+  return candidate.characters.first.toUpperCase() +
+      candidate.characters.skip(1).toString();
+}
+
+/// Time-of-day greeting shared by the owner and attendant Home pages.
+String greetingFor(DateTime now) => now.hour < 12
+    ? 'Good morning'
+    : now.hour < 17
+        ? 'Good afternoon'
+        : 'Good evening';
+
+const _weekdayNames = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+];
+const _monthNames = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+/// "Friday 1 January" — the Home date line under the greeting.
+String fullDateLabel(DateTime d) =>
+    '${_weekdayNames[d.weekday - 1]} ${d.day} ${_monthNames[d.month - 1]}';
+
 class ShopCard extends StatelessWidget {
   final Widget child;
   const ShopCard({super.key, required this.child});

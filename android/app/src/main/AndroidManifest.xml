@@ -6,6 +6,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- In-app updates: lets the user grant "install unknown apps" for
+         Dukenyi (without the declaration canRequestPackageInstalls()
+         can never become true). Previously only present via the
+         ota_update plugin's manifest. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Camera barcode scanning (mobile_scanner). Not a hard device
          requirement: shops without a camera can type the code instead. -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -20,7 +25,7 @@
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules">
         <provider
-            android:name="sk.fourq.otaupdate.OtaUpdateFileProvider"
+            android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.ota_update_provider"
             android:exported="false"
             android:grantUriPermissions="true">
@@ -85,6 +90,12 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <!-- System installer for downloaded update APKs (Android 11+
+             package visibility). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:mimeType="application/vnd.android.package-archive"/>
         </intent>
     </queries>
 </manifest>
